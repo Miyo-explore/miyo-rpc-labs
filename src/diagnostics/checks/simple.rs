@@ -1,0 +1,99 @@
+//! [`SimpleMethodCheck`]: a no-parameter built-in method check.
+
+use crate::client::RpcClient;
+use crate::diagnostics::helpers::fail_result;
+use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
+use serde_json::Value;
+
+/// A concrete check implementation for a Stellar RPC method that takes no params.
+#[derive(Debug, Clone)]
+pub struct SimpleMethodCheck {
+    pub method_name: &'static str,
+    pub description: &'static str,
+    /// Field name in the result to extract as the "primary value" (optional).
+    pub primary_field: Option<&'static str>,
+}
+
+impl RpcCheck for SimpleMethodCheck {
+    fn name(&self) -> &str {
+        self.method_name
+    }
+
+    fn run<'a>(
+        &'a self,
+        client: &'a RpcClient,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
+        let method_name = self.method_name;
+        let description = self.description;
+        let primary_field = self.primary_field;
+        Box::pin(async move {
+            let endpoint = client.sanitized_url();
+            let timestamp = chrono::Utc::now().to_rfc3339();
+
+            match client.call::<Value>(method_name, None).await {
+                Ok((info, result)) => {
+                    let duration_ms = info.duration.as_millis() as u64;
+                    let mut details = serde_json::Map::new();
+                    details.insert("description".to_string(), Value::String(description.to_string()));
+                    details.insert("http_status".to_string(), Value::Number(serde_json::Number::from(info.status)));
+
+                    if let Some(field) = primary_field {
+                        if let Some(val) = result.get(field) {
+                            details.insert(field.to_string(), val.clone());
+                        }
+                    }
+
+                    // Include the full result for the JSON report, but only
+                    // for fields that are short and non-sensitive. A huge
+                    // result must not bloat the report — and must not drop
+                    // the short fields along with the blobs: getLatestLedger
+                    // returns hundred-kilobyte headerXdr/metadataXdr, and
+                    // an all-or-nothing size cap used to discard the whole
+                    // result, leaving details without `id` — which made
+                    // the ledger-health analysis (sequence + hash) blind
+                    // on live endpoints.
+                    let result_str = serde_json::to_string(&result);
+                    if let Ok(s) = &result_str {
+                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(s) {
+                            for (k, v) in map {
+                                let short = if s.len() < 2048 {
+                                    true
+                                } else {
+                                    serde_json::to_string(&v)
+                                        .map(|t| t.len())
+                                        .unwrap_or(usize::MAX)
+                                        < 256
+                                };
+                                if short {
+                                    details.entry(k).or_insert(v);
+                                }
+                            }
+                        }
+                    }
+
+                    CheckResult {
+                        name: method_name.to_string(),
+                        status: CheckStatus::Pass,
+                        timestamp,
+                        duration_ms: Some(duration_ms),
+                        http_status: Some(info.status),
+                        endpoint: endpoint.clone(),
+                        details: if details.is_empty() { None } else { Some(details) },
+                        error: None,
+                        error_message: None,
+                        evidence: Some(format!(
+                            "Sent JSON-RPC 2.0 POST to {endpoint} with method '{method_name}' and no params.",
+                        )),
+                    }
+                }
+                Err(e) => fail_result(
+                    method_name,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    format!("Send a JSON-RPC 2.0 POST to {endpoint} with method '{method_name}' and empty params."),
+                ),
+            }
+        })
+    }
+}
