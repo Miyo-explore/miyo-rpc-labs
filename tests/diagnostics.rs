@@ -2283,6 +2283,94 @@ fn test_enforce_expected_network_already_failed() {
     assert_eq!(report.summary.failed, 1);
 }
 
+/// A passing `getNetwork` result with no `passphrase` field must Fail
+/// under `--expected-network` (audit F4): the identity gate must not
+/// pass silently when there is nothing to validate against.
+#[test]
+fn test_enforce_expected_network_missing_passphrase() {
+    let mut report = build_network_report(None, miyo_rpc::CheckStatus::Pass);
+    report.enforce_expected_network(Some("testnet"));
+    assert_eq!(report.checks[0].status, miyo_rpc::CheckStatus::Fail);
+    assert_eq!(report.checks[0].error, Some(miyo_rpc::IssueCategory::Other));
+    assert!(
+        report.checks[0]
+            .error_message
+            .as_ref()
+            .unwrap()
+            .contains("no 'passphrase' field"),
+        "got: {:?}",
+        report.checks[0].error_message
+    );
+    // Summary recomputed after downgrade.
+    assert_eq!(report.summary.passed, 0);
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.ran, 1);
+}
+
+#[test]
+fn test_enforce_expected_network_skipped_stays_skipped() {
+    // A skipped getNetwork (e.g. via --method) has no passphrase to
+    // validate — enforcement must leave it Skip, not Fail it.
+    let mut report = build_network_report(None, miyo_rpc::CheckStatus::Skip);
+    report.enforce_expected_network(Some("testnet"));
+    assert_eq!(report.checks[0].status, miyo_rpc::CheckStatus::Skip);
+    assert_eq!(report.summary.failed, 0);
+    assert_eq!(report.summary.skipped, 1);
+}
+
+/// A `getNetwork` answer without a `passphrase` field fails the check
+/// itself (audit F4): `passphrase` is a required field, so a degenerate
+/// endpoint answering without it must not pass.
+#[tokio::test]
+async fn test_get_network_missing_passphrase_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getNetwork""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": "21"
+            }
+        })))
+        .create();
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+
+    let check = find_check(&report, "getNetwork");
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert_eq!(
+        error_shape_of(&report, "getNetwork").as_deref(),
+        Some("missing_field")
+    );
+    assert!(
+        check
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("passphrase"),
+        "fail must name the missing field: {:?}",
+        check.error_message
+    );
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.passed, 1); // httpConnectivity only
+}
+
 /// Build a deterministic report with a populated `getNetwork` and
 /// `getLatestLedger` check (both Pass) for schema/convergence assertions.
 fn build_report(passport: &str, seq: &str, hash: &str) -> miyo_rpc::DiagnosticReport {
@@ -6439,6 +6527,127 @@ async fn test_contract_ttl_warn_at_threshold() {
     assert_eq!(report.summary.warned, 1);
 }
 
+/// An instance entry whose liveUntilLedgerSeq is already below the
+/// latest ledger is expired: Fail, not Warn (audit F3). The code entry
+/// is still healthy here, so the Fail comes from the instance alone.
+#[tokio::test]
+async fn test_contract_ttl_expired_instance_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_latest_ledger(&mut server, json!(TTL_LATEST_LEDGER));
+    mock_get_ledger_entries_key(
+        &mut server,
+        TTL_WASM_INSTANCE_KEY,
+        json!([ledger_entry(
+            TTL_WASM_INSTANCE_KEY,
+            TTL_WASM_INSTANCE_XDR,
+            TTL_LATEST_LEDGER - 100
+        )]),
+    );
+    mock_get_ledger_entries_key(
+        &mut server,
+        TTL_WASM_CODE_KEY,
+        json!([ledger_entry(
+            TTL_WASM_CODE_KEY,
+            "AAAAAA==",
+            TTL_LATEST_LEDGER + 500
+        )]),
+    );
+
+    let report = run_contract_ttl(&url, TTL_WASM_CONTRACT, 17_280).await;
+
+    let check = find_check(&report, "contractTtl");
+    assert_eq!(check.status, CheckStatus::Fail);
+    let details = check.details.as_ref().expect("contractTtl details");
+    assert_eq!(
+        details.get("instance_remaining_ledgers"),
+        Some(&Value::from(0u64))
+    );
+    assert_eq!(
+        details.get("code_remaining_ledgers"),
+        Some(&Value::from(500u64))
+    );
+    assert!(
+        check
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("already expired"),
+        "fail must name the expiry: {:?}",
+        check.error_message
+    );
+    // Fail counts in `ran` and `failed`, and changes the exit code.
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.passed, 1); // httpConnectivity only
+}
+
+/// The same Fail applies when only the code entry is expired: the
+/// smallest remaining value (0) decides, whichever entry it comes from.
+#[tokio::test]
+async fn test_contract_ttl_expired_code_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_latest_ledger(&mut server, json!(TTL_LATEST_LEDGER));
+    mock_get_ledger_entries_key(
+        &mut server,
+        TTL_WASM_INSTANCE_KEY,
+        json!([ledger_entry(
+            TTL_WASM_INSTANCE_KEY,
+            TTL_WASM_INSTANCE_XDR,
+            TTL_LATEST_LEDGER + 500
+        )]),
+    );
+    mock_get_ledger_entries_key(
+        &mut server,
+        TTL_WASM_CODE_KEY,
+        json!([ledger_entry(
+            TTL_WASM_CODE_KEY,
+            "AAAAAA==",
+            TTL_LATEST_LEDGER - 50
+        )]),
+    );
+
+    let report = run_contract_ttl(&url, TTL_WASM_CONTRACT, 17_280).await;
+
+    let check = find_check(&report, "contractTtl");
+    assert_eq!(check.status, CheckStatus::Fail);
+    let details = check.details.as_ref().expect("contractTtl details");
+    assert_eq!(
+        details.get("instance_remaining_ledgers"),
+        Some(&Value::from(500u64))
+    );
+    assert_eq!(
+        details.get("code_remaining_ledgers"),
+        Some(&Value::from(0u64))
+    );
+    assert!(
+        check
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("code"),
+        "fail must name the expired entry: {:?}",
+        check.error_message
+    );
+    assert_eq!(report.summary.failed, 1);
+}
+
 /// A Stellar Asset Contract has no Wasm and therefore no code entry:
 /// the check passes on the instance entry alone and reports the code
 /// remaining as null. Only one `getLedgerEntries` call is made.
@@ -6757,6 +6966,41 @@ async fn test_retention_window_warn_at_threshold() {
         details.get("retained_ledgers"),
         Some(&Value::from(17_280u64))
     );
+}
+
+/// Zero retained ledgers is a Fail, not a Warn (audit F3 sibling): an
+/// endpoint keeping no history at all is not merely short on history.
+#[tokio::test]
+async fn test_retention_window_zero_retained_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_retention_ledgers(&mut server, RETENTION_LATEST, Some(RETENTION_LATEST));
+
+    let report = run_retention_window(&url, 17_280).await;
+
+    let check = find_check(&report, "retentionWindow");
+    assert_eq!(check.status, CheckStatus::Fail);
+    let details = check.details.as_ref().expect("retentionWindow details");
+    assert_eq!(details.get("retained_ledgers"), Some(&Value::from(0u64)));
+    assert!(
+        check
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("retains no history"),
+        "fail must name the zero-retention condition: {:?}",
+        check.error_message
+    );
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.passed, 1); // httpConnectivity only
 }
 
 /// A response with no `oldestLedger` cannot be judged: Skip, not Fail.

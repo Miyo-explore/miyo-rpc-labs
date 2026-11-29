@@ -241,8 +241,10 @@ impl DiagnosticReport {
     /// If `expected` is a known network name, the `getNetwork` check's
     /// passphrase detail is compared against the known passphrase. A mismatch
     /// downgrades the check to `Fail` and the summary is recomputed so
-    /// `passed`/`failed`/`ran` stay consistent. Checks that already failed or
-    /// are skipped are left unchanged; an unknown network name is a no-op
+    /// `passed`/`failed`/`ran` stay consistent. A passing check with no
+    /// `passphrase` at all is likewise a `Fail` (the gate must not pass
+    /// silently on a missing field). Checks that already failed or are
+    /// skipped are left unchanged; an unknown network name is a no-op
     /// (the CLI rejects unknown names before reaching this point).
     pub fn enforce_expected_network(&mut self, expected: Option<&str>) {
         if let Some(name) = expected {
@@ -358,16 +360,20 @@ pub(crate) fn aggregate(per_run: &[Vec<CheckResult>]) -> Vec<CheckResult> {
 /// Looks up the passphrase for `expected_name`, then compares it to the
 /// `passphrase` value in the `getNetwork` check result's `details`. On
 /// mismatch, the check is downgraded to `Fail` with `IssueCategory::Other` and
-/// a descriptive `error_message`/`evidence`. Already-failing checks and
-/// skipped checks are left untouched (a skipped `getNetwork` cannot be
-/// validated).
+/// a descriptive `error_message`/`evidence`. A passing check whose result
+/// has no `passphrase` at all is also a `Fail` — the identity cannot be
+/// validated, so the `--expected-network` gate must not silently pass
+/// (audit F4; the check itself now also requires `passphrase`, so this
+/// arm is defense in depth for any result that reached `Pass` without
+/// one). Already-failing and skipped checks are left untouched (a skipped
+/// `getNetwork` cannot be validated).
 pub(crate) fn enforce_network_identity(checks: &mut [CheckResult], expected_name: &str) {
     let passphrase = match crate::network::network_passphrase(expected_name) {
         Some(p) => p,
         None => return,
     };
     if let Some(net) = checks.iter_mut().find(|c| c.name == "getNetwork") {
-        if net.status == CheckStatus::Fail {
+        if net.status == CheckStatus::Fail || net.status == CheckStatus::Skip {
             return;
         }
         let actual = net
@@ -375,8 +381,18 @@ pub(crate) fn enforce_network_identity(checks: &mut [CheckResult], expected_name
             .as_ref()
             .and_then(|d| d.get("passphrase"))
             .and_then(Value::as_str);
-        if let Some(actual) = actual {
-            if actual != passphrase {
+        match actual {
+            None => {
+                net.status = CheckStatus::Fail;
+                net.error = Some(IssueCategory::Other);
+                net.error_message = Some(format!(
+                    "getNetwork result has no 'passphrase' field: cannot validate --expected-network {expected_name:?}"
+                ));
+                net.evidence = Some(format!(
+                    "Validate getNetwork passphrase against --expected-network {expected_name:?}."
+                ));
+            }
+            Some(actual) if actual != passphrase => {
                 net.status = CheckStatus::Fail;
                 net.error = Some(IssueCategory::Other);
                 net.error_message = Some(format!(
@@ -386,6 +402,7 @@ pub(crate) fn enforce_network_identity(checks: &mut [CheckResult], expected_name
                     "Validate getNetwork passphrase against --expected-network {expected_name:?}."
                 ));
             }
+            Some(_) => {}
         }
     }
 }

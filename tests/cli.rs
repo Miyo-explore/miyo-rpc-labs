@@ -191,6 +191,73 @@ fn test_check_max_response_bytes_zero_rejected() {
 }
 
 #[test]
+fn test_check_timeout_secs_zero_rejected() {
+    // A zero timeout is a usage error (exit code 2) rejected before any
+    // network request is made (audit F9) — like --max-response-bytes 0.
+    // The URL is unreachable on purpose: the guard must fire before the
+    // client is even constructed.
+    let output = Command::new(BIN)
+        .args([
+            "check",
+            "--url",
+            "http://127.0.0.1:1",
+            "--timeout-secs",
+            "0",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc check");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "zero --timeout-secs should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("greater than 0"),
+        "stderr should mention the bound, got: {stderr}"
+    );
+}
+
+#[test]
+fn test_check_runs_above_max_warns_and_clamps_to_ten() {
+    // --runs above the 10-run maximum is clamped to 10 with a warning
+    // on stderr (audit F9) instead of happening silently. The loopback
+    // URL refuses the connection immediately, so the run fails with
+    // code 1 (failed checks) — never code 2 — and the JSON report must
+    // show the effective run count actually executed.
+    let output = Command::new(BIN)
+        .args([
+            "check",
+            "--url",
+            "http://127.0.0.1:1",
+            "--method",
+            "getHealth",
+            "--runs",
+            "99",
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc check");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "clamped --runs run should exit 1 (failed checks), got {:?}",
+        output.status.code()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("clamped to 10"),
+        "stderr should warn about the clamp, got: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("\"total_runs\": 10"),
+        "JSON report must show the clamped run count, got: {stdout}"
+    );
+}
+
+#[test]
 fn test_check_max_response_bytes_non_numeric_rejected() {
     // clap rejects a non-numeric value for the usize flag with exit code 2.
     let output = Command::new(BIN)

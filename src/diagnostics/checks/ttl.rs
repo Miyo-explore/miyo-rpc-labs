@@ -2,7 +2,7 @@
 
 use crate::client::RpcClient;
 use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence, parse_u64_field};
-use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
+use crate::diagnostics::types::{CheckResult, CheckStatus, IssueCategory, RpcCheck};
 use crate::diagnostics::xdr::{
     contract_code_ledger_key, contract_instance_ledger_key, parse_instance_executable,
     InstanceExecutable,
@@ -49,7 +49,10 @@ pub struct TtlCheckConfig {
 /// entry alone. Remaining ledgers at or below `--ttl-threshold`
 /// (default [`DEFAULT_TTL_THRESHOLD`]) report `Warn` — the boundary is
 /// inclusive, consistent with the Warn tier: counted in `ran`, not in
-/// `passed`, exit code unchanged.
+/// `passed`, exit code unchanged. **Exception: zero remaining ledgers
+/// is a `Fail`, not a `Warn` — the entry is already expired
+/// (`liveUntilLedgerSeq` is below the latest ledger), so the contract
+/// is gone, not merely close to expiry.**
 ///
 /// The check only runs when a contract was supplied (`--contract`): with
 /// no contract it reports `Skip`. It makes three RPC calls per run
@@ -301,16 +304,44 @@ impl RpcCheck for ContractTtlCheck {
 
             // 4. Verdict: the smallest remaining value decides; the
             // threshold boundary is inclusive (remaining <= threshold
-            // warns), consistent with the Warn tier.
+            // warns), consistent with the Warn tier. Zero remaining is
+            // a Fail, not a Warn: the entry is already expired
+            // (liveUntilLedgerSeq below the latest ledger).
             let min_remaining = [Some(instance_remaining), code_remaining]
                 .into_iter()
                 .flatten()
                 .min()
                 .unwrap_or(u64::MAX);
-            let status = if min_remaining <= self.threshold {
+            let status = if min_remaining == 0 {
+                CheckStatus::Fail
+            } else if min_remaining <= self.threshold {
                 CheckStatus::Warn
             } else {
                 CheckStatus::Pass
+            };
+            // A verdict Fail is a client-side judgement on data the
+            // endpoint returned (like the --expected-network mismatch
+            // downgrade), not a provider error shape: it carries no
+            // `error_shape` in `details`, only an `error_message`
+            // naming the expired entry.
+            let (error, error_message) = if status == CheckStatus::Fail {
+                let expired = [
+                    ("instance", instance_remaining),
+                    ("code", code_remaining.unwrap_or(u64::MAX)),
+                ]
+                .iter()
+                .filter(|(_, remaining)| *remaining == 0)
+                .map(|(which, _)| *which)
+                .collect::<Vec<_>>()
+                .join(" and ");
+                (
+                    Some(IssueCategory::Other),
+                    Some(format!(
+                        "contract {contract_strkey} already expired: {expired} entry liveUntilLedgerSeq is below the latest ledger {sequence} (0 ledgers remaining)"
+                    )),
+                )
+            } else {
+                (None, None)
             };
 
             let mut details = serde_json::Map::new();
@@ -375,6 +406,11 @@ impl RpcCheck for ContractTtlCheck {
                     "Checked contract {contract_strkey} TTL: getLatestLedger (latest {sequence}), getLedgerEntries with LedgerKey ContractData (instance, persistent; liveUntilLedgerSeq {instance_live}, {instance_remaining} ledgers remaining); no ContractCode entry exists for a {code_executable} executable, judged by the instance entry alone."
                 ),
             };
+            let evidence = if status == CheckStatus::Fail {
+                format!("{evidence} The contract is already expired (0 ledgers remaining).")
+            } else {
+                evidence
+            };
 
             CheckResult {
                 name: method.to_string(),
@@ -384,8 +420,8 @@ impl RpcCheck for ContractTtlCheck {
                 http_status: Some(http_status),
                 endpoint: endpoint.clone(),
                 details: Some(details),
-                error: None,
-                error_message: None,
+                error,
+                error_message,
                 evidence: Some(evidence),
             }
         })

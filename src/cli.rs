@@ -52,7 +52,7 @@ pub struct CheckArgs {
     #[arg(short, long, value_enum, default_value = "human")]
     pub output: OutputFormat,
 
-    /// Request timeout in seconds (default: 15).
+    /// Request timeout in seconds (default: 15). Must be greater than 0.
     #[arg(short = 't', long, default_value_t = 15)]
     pub timeout_secs: u64,
 
@@ -72,12 +72,14 @@ pub struct CheckArgs {
 
     /// Number of diagnostic runs to perform (default: 1, max: 10).
     /// Repeats all checks and aggregates results across runs to measure
-    /// reliability and latency distribution.
+    /// reliability and latency distribution. Values above 10 are clamped
+    /// to 10 with a warning on stderr.
     #[arg(short = 'n', long = "runs", default_value_t = 1)]
     pub runs: u32,
 
     /// Validate the endpoint's `getNetwork` passphrase against a known
     /// network (`testnet`, `mainnet`, or `futurenet`). A mismatch is reported as a FAIL.
+    /// A `getNetwork` answer without a `passphrase` field is likewise a FAIL.
     #[arg(long, value_name = "NETWORK")]
     pub expected_network: Option<String>,
 
@@ -110,15 +112,18 @@ pub struct CheckArgs {
     pub contract: Option<String>,
 
     /// TTL threshold in ledgers (default: 17280 ≈ 1 day). Remaining
-    /// ledgers at or below this threshold report `Warn` (inclusive).
-    /// Only applies when `--contract` is given.
+    /// ledgers at or below this threshold report `Warn` (inclusive),
+    /// except zero remaining ledgers, which report `Fail` (the contract
+    /// is already expired). Only applies when `--contract` is given.
     #[arg(long, value_name = "N")]
     pub ttl_threshold: Option<u64>,
 
     /// Minimum-retention threshold in ledgers for the `retentionWindow`
     /// check (default: 17280 ≈ 1 day). Retained ledgers at or below
-    /// this threshold report `Warn` (inclusive). Applies to every run:
-    /// unlike `contractTtl`, `retentionWindow` needs no `--contract`.
+    /// this threshold report `Warn` (inclusive), except zero retained
+    /// ledgers, which report `Fail` (the endpoint keeps no history).
+    /// Applies to every run: unlike `contractTtl`, `retentionWindow`
+    /// needs no `--contract`.
     #[arg(long, value_name = "N")]
     pub min_retention: Option<u64>,
 }
