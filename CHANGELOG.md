@@ -24,6 +24,45 @@ This project ships **two decoupled version numbers**:
   Consumers MUST read `schema_version` and MUST ignore fields they do not
   recognize.
 
+## [0.6.1] - 2026-11-29
+
+### Fixed
+- Panic on a non-ASCII HTTP error body (audit F1, Critical): byte-index
+  slicing (`&s[..500]`) in `src/client.rs` crashed the CLI with exit 101
+  when byte 500 of an untrusted endpoint's error body fell inside a
+  multi-byte UTF-8 character. A shared `truncate_str` helper now floors
+  to the largest char boundary at or below 500 bytes, applied at both
+  truncation sites (HTTP-error body and JSON-RPC error `data`). A
+  codebase grep found no other byte-slices on `str`/`String`. Regression
+  tests cover a 2-byte and a 4-byte character straddling the cut on both
+  paths; verified live against a local server returning the exact
+  audit body (exit 1, Fail, body truncated to 499 bytes — was exit 101).
+- `simulateTransaction` probe refreshed (audit F2): the 26 Nov envelope
+  replayed `withdraw_collateral_and_redeem`, whose obligation state was
+  later consumed on-chain — it started failing ~1 in 9 runs with
+  `HostError: Error(Contract, #37)` on a healthy endpoint. The probe is
+  now a no-op `ping` of contract
+  `CB6IEH5JLANS2BYMOCHGZXJJ5YNI4TINI2MJUPZURM4GNA2F533U2C4U` (tx
+  `305ac69b7e3dfd6cbdfc1545ae65482b2a9ea89270ca27c9bcf508a93c4ac16e`,
+  ledger 5980821, 2026-11-29), which does not depend on mutable contract
+  state. Verified live: 5/5 consecutive isolated simulations
+  (`minResourceFee` 8724) plus `--runs 3` twice at 13/13 passed.
+  Candidates `publish_score_card` (Contract #8) and `set_price`
+  (Contract #5) already fail on replay and were rejected. No read-only
+  invoke transaction exists on Testnet to replay (1,175 distinct invoke
+  txs scanned; view calls are simulated directly, never submitted).
+- Result-level simulation errors are now reported with the dedicated
+  `simulation_error` shape (19th shape) instead of `unsupported_method`:
+  the method is supported, the probe invocation is what no longer
+  simulates. A genuine simulation failure stays a Fail; only the label
+  changes. New `MiyoError::SimulationFailed` variant and
+  `SimulationError` categories (`ErrorCategory` / `IssueCategory`).
+- Correction to the [0.6.0] notes (audit F17): Mainnet was not
+  "unmeasurable from the build VM (transport failure)" — the URL used,
+  `soroban-mainnet.stellar.org`, is not a public endpoint. The correct
+  public Mainnet RPC is `https://mainnet.sorobanrpc.com`, verified
+  healthy 29 Nov 2026 (12 pass / 1 skip, retention 120,959).
+
 ## [0.6.0] - 2026-11-27
 
 ### Added
