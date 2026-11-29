@@ -152,6 +152,9 @@ jobs:
 
 - The check exits `0` when every check passes and `1` when any check
   fails; a `Warn`-only run still exits `0` (see [docs/usage.md](docs/usage.md)).
+- Every push and pull request also runs a malware scan
+  (`.github/workflows/malware-scan.yml`): red on a known dropper pattern,
+  green when clean — see [docs/malware-scan.md](docs/malware-scan.md).
 - The binary is pinned to a release and verified against its published
   sha256 sidecar, so the gate is reproducible and never compiles from
   source on every run. Bump `MIYO_RPC_VERSION` to upgrade.
