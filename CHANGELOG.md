@@ -24,6 +24,76 @@ This project ships **two decoupled version numbers**:
   Consumers MUST read `schema_version` and MUST ignore fields they do not
   recognize.
 
+## [0.7.0] - 2026-11-29
+
+### Fixed
+- Expired contracts now Fail (audit F3, was Warn): `contractTtl` reports
+  Fail when remaining ledgers are 0 — the entry is already expired
+  (`liveUntilLedgerSeq` below the latest ledger). `retentionWindow`
+  likewise Fails when retained ledgers are 0. Both keep their computed
+  details and carry an `error_message` naming the condition.
+- Missing `passphrase` in `getNetwork` now Fails (audit F4): the
+  `passphrase` field is required — a result without it Fails with
+  error shape `missing_field` instead of passing.
+  `enforce_network_identity` also Fails a passing `getNetwork` result
+  with no passphrase (defense in depth); skipped checks are untouched.
+- `--timeout-secs 0` is rejected with exit 2 (audit F9), like the other
+  bounds; `--runs` above 10 warns on stderr when clamped to 10 (check
+  and batch alike).
+- Missing `latestLedger` in `retentionWindow` now Skips (audit F10):
+  when `getLedgers` returns no usable `latestLedger`, the check Skips
+  instead of silently falling back to the `getLatestLedger` sequence.
+- `--method` filter applied in the client-build error path (audit F14):
+  an invalid URL with `--method getHealth` now reports 12 Skip + 1 Fail,
+  not 13 Fail.
+- Batch task errors are recorded as entries (audit F15): a `JoinError`
+  becomes a valid entry with an error and no report instead of being
+  silently dropped; `compute_summary` counts a missing report as failed,
+  never healthy; human output renders such entries as `[ERROR]`, never
+  `[PASS]`.
+
+### Changed
+- Failures carry `http_status` and accumulated duration (audit F8):
+  `fail_result` now carries `http_status` from `MiyoError::HttpError`,
+  and `fail_result_with_duration` carries the accumulated duration of
+  calls that completed before a later call failed.
+- Multi-call checks sum per-call durations (audit F11):
+  `retentionWindow`, `contractTtl`, `getEvents`, `getLedgers`,
+  `getTransactions`, `getTransaction`, and `simulateTransaction` now
+  report the sum of their calls instead of only the last call.
+- `getEvents` normalizes ledger fields to numbers (audit F12):
+  `latest_ledger` / `oldest_ledger` go through `parse_u64_field` like
+  `getLedgers`; `getTransactions` already did.
+- Latency `avg`/`min`/`max` are all integers (audit F13):
+  `latency_avg_ms` is an integer like `latency_min_ms` / `latency_max_ms`.
+- Batch endpoints file capped at 1 MiB (audit F5):
+  `parse_endpoints_file` checks metadata before reading and caps the
+  read at 1 MiB, mirroring the `--params-file` pattern in `main.rs`.
+- Dependencies (audit F18): clap 4.6.7 → 4.6.10, url 2.5.8 → 2.5.9,
+  reqwest 0.12.28 → 0.13.5. The reqwest major bump switches the default
+  TLS backend from native-tls to rustls (aws-lc crypto provider,
+  rustls-platform-verifier roots); no API changes were needed — the
+  reqwest surface used here is unchanged and live Testnet checks pass
+  on the new stack. The unused `once_cell` direct dependency was
+  removed, and Dependabot was added for monthly Cargo updates.
+
+### Added
+- Batch flags documented in `docs/batch.md` (audit F16): `--method`,
+  `--runs`, and `--expected-network`.
+- Fresh Futurenet retention measurement (audit F17, re-measured at
+  release time with the 0.7.0 release binary): Futurenet retains
+  **61,594 ledgers (~3.56 days)** at latest ledger 61,657 (oldest 63),
+  measured 29 Nov 2026. This supersedes the audit's 60,101 figure from
+  earlier the same day; the network keeps growing, so the figure is a
+  point-in-time measurement, not a constant.
+
+### Refactored
+- `src/diagnostics.rs` split into domain modules (audit F6, no behavior
+  change): the 3,996-line file is now a facade re-exporting the pre-split
+  public paths, with the implementation split by domain (`types`,
+  `checks/` with one module per check family plus the registry,
+  `report`, `helpers`, `xdr`, `tests`).
+
 ## [0.6.1] - 2026-11-29
 
 ### Fixed
