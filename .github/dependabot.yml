@@ -1,0 +1,10 @@
+# Dependabot configuration for miyo-rpc-labs (audit finding F18).
+# Cargo updates, checked monthly; Dependabot opens one PR per
+# dependency update against the repo root manifest.
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
