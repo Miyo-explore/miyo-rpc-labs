@@ -31,6 +31,25 @@ pub struct RpcClientConfig {
 /// unbounded memory consumption from misconfigured or malicious endpoints.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
+/// Truncate `s` to at most `max_bytes` bytes, floored to the largest UTF-8
+/// char boundary at or below the limit, so the result is always valid
+/// UTF-8. Byte-index slicing (`&s[..n]`) panics when `n` falls inside a
+/// multi-byte character — which an untrusted endpoint controls via its
+/// response body — so every truncation of provider text goes through
+/// here. Never panics: the floor loop backs off at most 3 bytes (the
+/// longest UTF-8 sequence), and yields the empty string when even the
+/// first character does not fit.
+fn truncate_str(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 impl Default for RpcClientConfig {
     fn default() -> Self {
         Self {
@@ -224,7 +243,7 @@ impl RpcClient {
         if status != 200 {
             let body_str = String::from_utf8_lossy(&bytes).to_string();
             let truncated = if body_str.len() > 500 {
-                format!("{}... (truncated)", &body_str[..500])
+                format!("{}... (truncated)", truncate_str(&body_str, 500))
             } else {
                 body_str.clone()
             };
@@ -302,7 +321,7 @@ impl RpcClient {
                 .to_string();
             let data = err.get("data").and_then(|v| v.as_str()).map(|s| {
                 if s.len() > 500 {
-                    format!("{}... (truncated)", &s[..500])
+                    format!("{}... (truncated)", truncate_str(s, 500))
                 } else {
                     s.to_string()
                 }

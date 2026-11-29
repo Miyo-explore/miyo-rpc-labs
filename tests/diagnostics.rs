@@ -261,6 +261,124 @@ async fn test_connection_failure() {
     );
 }
 
+/// Regression test (audit F1): a non-200 HTTP error body whose byte 500
+/// falls inside a multi-byte UTF-8 character must be truncated on a char
+/// boundary, not panic. The body here is 499 ASCII bytes + `é` (bytes
+/// 499..501) + 200 ASCII bytes: naive `&body[..500]` panics with
+/// "byte index 500 is not a char boundary". The truncated body must end
+/// at byte 499 (the floor) and the call must Fail, not crash the process.
+#[tokio::test]
+async fn test_http_error_body_truncation_multibyte_boundary() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    let mut body = "A".repeat(499);
+    body.push('é'); // bytes 499..501 — straddles the 500-byte cut
+    body.push_str(&"B".repeat(200));
+    assert_eq!(body.len(), 701);
+
+    server
+        .mock("POST", "/")
+        .with_status(500)
+        .with_header("content-type", "text/plain")
+        .with_body(body)
+        .create_async()
+        .await;
+
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let client = RpcClient::new(&url, config).expect("should create client");
+
+    // Reaching this assertion at all proves the client did not panic.
+    let err = client
+        .call_raw("getHealth", None)
+        .await
+        .expect_err("a 500 must be an error");
+    match err {
+        miyo_rpc::MiyoError::HttpError { status, body, .. } => {
+            assert_eq!(status, 500);
+            let expected = format!("{}... (truncated)", "A".repeat(499));
+            assert_eq!(body, expected, "truncation must floor to byte 499");
+            assert!(!body.contains('é'), "straddling char must be dropped");
+        }
+        other => panic!("expected HttpError, got {other:?}"),
+    }
+}
+
+/// Regression test (audit F1): the same char-boundary rule for a 4-byte
+/// character — `𝄞` at bytes 498..502 floors the cut to byte 498.
+#[tokio::test]
+async fn test_http_error_body_truncation_four_byte_char() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    let mut body = "A".repeat(498);
+    body.push('\u{1d11e}'); // 4 bytes: 498..502 — straddles the cut
+    body.push_str(&"B".repeat(200));
+    assert_eq!(body.len(), 702);
+
+    server
+        .mock("POST", "/")
+        .with_status(500)
+        .with_header("content-type", "text/plain")
+        .with_body(body)
+        .create_async()
+        .await;
+
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let client = RpcClient::new(&url, config).expect("should create client");
+
+    let err = client
+        .call_raw("getHealth", None)
+        .await
+        .expect_err("a 500 must be an error");
+    match err {
+        miyo_rpc::MiyoError::HttpError { body, .. } => {
+            let expected = format!("{}... (truncated)", "A".repeat(498));
+            assert_eq!(body, expected, "truncation must floor to byte 498");
+        }
+        other => panic!("expected HttpError, got {other:?}"),
+    }
+}
+
+/// Regression test (audit F1): a JSON-RPC error `data` string straddling
+/// byte 500 must be truncated on a char boundary, not panic.
+#[tokio::test]
+async fn test_json_rpc_error_data_truncation_multibyte_boundary() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    let mut data = "A".repeat(499);
+    data.push('é'); // bytes 499..501 — straddles the 500-byte cut
+    data.push_str(&"B".repeat(200));
+
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32000, "message": "boom", "data": data}
+        })))
+        .create_async()
+        .await;
+
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let client = RpcClient::new(&url, config).expect("should create client");
+
+    let err = client
+        .call::<Value>("getHealth", None)
+        .await
+        .expect_err("a JSON-RPC error must be an error");
+    match err {
+        miyo_rpc::MiyoError::JsonRpcError { data, .. } => {
+            let expected = format!("{}... (truncated)", "A".repeat(499));
+            assert_eq!(data.as_deref(), Some(expected.as_str()));
+        }
+        other => panic!("expected JsonRpcError, got {other:?}"),
+    }
+}
+
 // ────────────────────────────
 // URL sanitization unit tests
 // ────────────────────────────
@@ -5155,7 +5273,7 @@ async fn test_simulate_transaction_success_testnet() {
     assert_eq!(
         details.get("tx_hash"),
         Some(&Value::String(
-            "bbcc753be258d79ad3caa1c66ae150116ab1bc91103b98f7d52a2a4481c38d95".to_string()
+            "305ac69b7e3dfd6cbdfc1545ae65482b2a9ea89270ca27c9bcf508a93c4ac16e".to_string()
         ))
     );
     assert_eq!(
@@ -5319,8 +5437,8 @@ async fn test_simulate_transaction_result_error_fails() {
     assert_eq!(check.status, CheckStatus::Fail);
     assert_eq!(
         check.error,
-        Some(miyo_rpc::IssueCategory::UnsupportedMethod),
-        "a simulation error must classify as UnsupportedMethod"
+        Some(miyo_rpc::IssueCategory::SimulationError),
+        "a simulation error must classify as SimulationError, not UnsupportedMethod"
     );
     let message = check.error_message.as_deref().unwrap_or("");
     assert!(
@@ -6038,7 +6156,7 @@ async fn test_error_shape_configuration_error() {
 }
 
 #[tokio::test]
-async fn test_error_shape_unsupported_method_simulation() {
+async fn test_error_shape_simulation_error() {
     let mut server = mockito::Server::new_async().await;
     let url = server.url();
 
@@ -6063,7 +6181,7 @@ async fn test_error_shape_unsupported_method_simulation() {
     assert_eq!(check.status, CheckStatus::Fail);
     assert_eq!(
         error_shape_of(&report, "simulateTransaction").as_deref(),
-        Some("unsupported_method")
+        Some("simulation_error")
     );
 }
 

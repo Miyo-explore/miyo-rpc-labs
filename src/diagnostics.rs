@@ -67,6 +67,9 @@ pub enum IssueCategory {
     JsonRpcError,
     /// Method not available on this endpoint.
     UnsupportedMethod,
+    /// A `simulateTransaction` result-level error: the method answered but
+    /// the invocation failed to simulate.
+    SimulationError,
     /// Response field missing or wrong type.
     MissingField,
     /// Any other issue.
@@ -83,6 +86,7 @@ impl IssueCategory {
             ErrorCategory::RateLimited => IssueCategory::RateLimited,
             ErrorCategory::MalformedResponse => IssueCategory::MalformedResponse,
             ErrorCategory::UnsupportedMethod => IssueCategory::UnsupportedMethod,
+            ErrorCategory::SimulationError => IssueCategory::SimulationError,
             ErrorCategory::JsonRpcError => IssueCategory::JsonRpcError,
             ErrorCategory::Configuration => IssueCategory::Other,
             ErrorCategory::Unknown => IssueCategory::Other,
@@ -1596,28 +1600,40 @@ impl RpcCheck for GetTransactionCheck {
 
 /// Base64 transaction envelope of a real `InvokeHostFunction`
 /// transaction observed on Testnet (hash
-/// `bbcc753be258d79ad3caa1c66ae150116ab1bc91103b98f7d52a2a4481c38d95`,
-/// ledger ~5933150, 2026-11-26), used as the probe for the
+/// `305ac69b7e3dfd6cbdfc1545ae65482b2a9ea89270ca27c9bcf508a93c4ac16e`,
+/// ledger 5980821, 2026-11-29), used as the probe for the
 /// `simulateTransaction` built-in check.
+///
+/// The transaction invokes the no-op `ping` function of contract
+/// `CB6IEH5JLANS2BYMOCHGZXJJ5YNI4TINI2MJUPZURM4GNA2F533U2C4U`.
+/// A no-op was chosen deliberately: unlike the 26 Nov 2026 probe
+/// (`withdraw_collateral_and_redeem`, tx `bbcc753b...`), which read
+/// obligation state that was later consumed on-chain and started failing
+/// ~1 in 9 runs with `HostError: Error(Contract, #37)`, `ping` does not
+/// depend on mutable contract state, so replaying it stays deterministic.
+/// Verified live 5/5 consecutive simulations on 2026-11-29
+/// (`minResourceFee` 8724, 1 result, no error).
 ///
 /// Simulation ignores signatures and sequence numbers, so replaying an
 /// already-applied transaction is valid: the RPC re-executes the
-/// invocation against current ledger state. Verified live twice on
-/// 2026-11-26 (`minResourceFee` 31052, 1 result, no error).
+/// invocation against current ledger state.
 ///
 /// The probe is Testnet-specific: the invoked contract only exists on
-/// Testnet. If the contract is ever archived or the invocation becomes
-/// invalid, the check Fails with the simulation error — replace this
-/// envelope with a fresh single-`InvokeHostFunction` transaction from
-/// Testnet (find one by scanning recent `getTransactions` pages and
-/// replaying candidates through `simulateTransaction` until one
-/// succeeds).
-pub const SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE: &str = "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";
+/// Testnet. If the invocation ever stops simulating, the check Fails with
+/// the simulation error — replace this envelope with a fresh
+/// single-`InvokeHostFunction` transaction from Testnet. Prefer a
+/// state-independent call (a no-op like `ping`, or a view call if one is
+/// ever submitted on-chain); avoid calls that consume on-chain state
+/// (withdraw/redeem/repay), which go stale as that state is consumed.
+/// Find candidates by scanning recent `invoke_host_function` operations
+/// (e.g. Horizon, newest first) and replaying them through
+/// `simulateTransaction` until one succeeds repeatedly.
+pub const SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE: &str = "AAAAAgAAAADIlDNPAAs4QSVeI5HuE2iZnF5jNGh03Oi0UnEobx+KOAABqLMAW0BTAAAAEAAAAAEAAAAAAAAAAAAAAABrC679AAAAAAAAAAEAAAAAAAAAGAAAAAAAAAABfIIfqVgbLQcMcI5s3SnuGo5NDUaYmj80izhmg0Xu900AAAAEcGluZwAAAAIAAAASAAAAAAAAAADIlDNPAAs4QSVeI5HuE2iZnF5jNGh03Oi0UnEobx+KOAAAAA8AAAAHRVVSX1VTRAAAAAABAAAAAAAAAAAAAAABfIIfqVgbLQcMcI5s3SnuGo5NDUaYmj80izhmg0Xu900AAAAEcGluZwAAAAIAAAASAAAAAAAAAADIlDNPAAs4QSVeI5HuE2iZnF5jNGh03Oi0UnEobx+KOAAAAA8AAAAHRVVSX1VTRAAAAAAAAAAAAQAAAAAAAAABAAAABxnWdgl/2wcG6j/DiyS8NZLR7khu/XE75Lh33h27oMrGAAAAAQAAAAYAAAABfIIfqVgbLQcMcI5s3SnuGo5NDUaYmj80izhmg0Xu900AAAAUAAAAAQAITSAAAAAAAAABWAAAAAAAACITAAAAAW8fijgAAABAr+GlDSa+OsXTlc+w2zfw9ry+ag8q1YHA7w9WLiEsBYAJeVnOuoC0xeCjI32OEoNLigvFfA+r9uQ30RINWrGsBQ==";
 
 /// Hash of the transaction whose envelope
 /// [`SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE`] replays, for evidence.
 pub const SIMULATE_TRANSACTION_TESTNET_PROBE_TX_HASH: &str =
-    "bbcc753be258d79ad3caa1c66ae150116ab1bc91103b98f7d52a2a4481c38d95";
+    "305ac69b7e3dfd6cbdfc1545ae65482b2a9ea89270ca27c9bcf508a93c4ac16e";
 
 /// Built-in check for `simulateTransaction`.
 ///
@@ -1724,20 +1740,20 @@ impl RpcCheck for SimulateTransactionCheck {
             match client.call::<Value>(method, Some(params)).await {
                 Ok((info, result)) => {
                     // A result-level `error` means the invocation itself
-                    // failed (e.g. the probe contract is gone): the
-                    // method answered, but the check cannot prove it
-                    // simulates a real invocation.
+                    // failed (e.g. the probe's on-chain state moved on):
+                    // the method answered, but the check cannot prove it
+                    // simulates a real invocation. This is a dedicated
+                    // failure, not an unsupported method — the endpoint
+                    // supports `simulateTransaction`; the probe
+                    // invocation is what no longer simulates.
                     if let Some(error) = result.get("error").and_then(Value::as_str) {
                         return fail_result(
                             method,
                             &endpoint,
                             timestamp,
-                            &MiyoError::UnsupportedMethod(
-                                method.to_string(),
-                                format!(
-                                    "simulation of the Testnet probe transaction failed: {error}"
-                                ),
-                            ),
+                            &MiyoError::SimulationFailed(format!(
+                                "simulation of the Testnet probe transaction failed: {error}"
+                            )),
                             evidence,
                         );
                     }

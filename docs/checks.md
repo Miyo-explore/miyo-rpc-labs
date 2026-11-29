@@ -86,7 +86,8 @@ mapping is table-driven on the error code (`classify_error_shape` in
 | `non_json_response` | HTTP 200 with a body that is not JSON (the raw body is never shown) |
 | `malformed_response` | Well-formed JSON that is not a valid JSON-RPC response (missing `jsonrpc`, `result`, or error `code`) |
 | `oversized_response` | Response body exceeds `--max-response-bytes` |
-| `unsupported_method` | The method answered but the result carries an error (e.g. `simulateTransaction` result-level `error`) |
+| `unsupported_method` | The method is not available on this endpoint |
+| `simulation_error` | `simulateTransaction` answered but the probe invocation failed to simulate (result-level `error`) |
 | `missing_field` | A required field is absent from an otherwise valid response |
 | `transport_error` | Connection / read failure (DNS, refused, reset) |
 | `timeout` | The request exceeded `--timeout` |
