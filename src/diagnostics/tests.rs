@@ -131,6 +131,29 @@ fn test_aggregate_pass_plus_skip_to_skip() {
 }
 
 #[test]
+fn test_aggregate_latency_stats_are_integers() {
+    // Audit F13: `latency_avg_ms` was a float while min/max were
+    // integers. All three are integers now — the average is already
+    // integer-truncated (sum / count), so emitting it as one loses no
+    // precision.
+    let per_run = vec![
+        vec![make_result("x", CheckStatus::Pass, Some(100))],
+        vec![make_result("x", CheckStatus::Pass, Some(200))],
+    ];
+    let result = aggregate(&per_run);
+    let details = result[0].details.as_ref().expect("latency stats");
+    assert_eq!(details.get("latency_min_ms"), Some(&Value::from(100u64)));
+    assert_eq!(details.get("latency_max_ms"), Some(&Value::from(200u64)));
+    assert_eq!(details.get("latency_avg_ms"), Some(&Value::from(150u64)));
+    assert!(
+        details.get("latency_avg_ms").is_some_and(Value::is_u64),
+        "latency_avg_ms must be an integer, not a float: {:?}",
+        details.get("latency_avg_ms")
+    );
+    assert_eq!(result[0].duration_ms, Some(150));
+}
+
+#[test]
 fn test_aggregate_transient_failure() {
     let per_run = vec![
         vec![make_result("getHealth", CheckStatus::Pass, Some(120))],

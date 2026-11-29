@@ -87,7 +87,7 @@ Endpoint: https://soroban-testnet.stellar.org
     endpoint_reachable: true
     http_status: 405
     latency_min_ms: 258
-    latency_avg_ms: 270.0
+    latency_avg_ms: 270
     latency_max_ms: 282
     run_count: 3
     evidence: Issued HTTP GET to https://soroban-testnet.stellar.org with timeout 15s and User-Agent 'miyo-rpc/0.6.1'.
@@ -96,7 +96,7 @@ Endpoint: https://soroban-testnet.stellar.org
     description: "Node health status and ledger window bounds."
     http_status: 200
     latency_min_ms: 261
-    latency_avg_ms: 270.0
+    latency_avg_ms: 270
     latency_max_ms: 286
     run_count: 3
     status: "healthy"

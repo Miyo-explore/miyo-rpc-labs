@@ -6,7 +6,7 @@ use crate::client::{RpcClient, RpcClientConfig};
 use crate::diagnostics::checks::{
     all_checks_with_options, http_connectivity_check, ArbitraryMethodCheck, TtlCheckConfig,
 };
-use crate::diagnostics::helpers::fail_result;
+use crate::diagnostics::helpers::{fail_result, skip_result};
 use crate::diagnostics::types::{
     worst_status, CheckResult, CheckStatus, DiagnosticReport, IssueCategory, ReportSummary,
     RpcCheck,
@@ -64,27 +64,46 @@ impl DiagnosticReport {
         let client = match RpcClient::new(url, config) {
             Ok(c) => c,
             Err(e) => {
-                // Can't even build a client — every check fails.
+                // Can't even build a client — the checks that were
+                // requested fail, and the rest are Skipped exactly as
+                // in the success path: a `--method` filter applies
+                // here too, so `--method getHealth` against an invalid
+                // URL reports 12 Skip + 1 Fail, not 13 Fail (audit
+                // F14). The connectivity probe is filtered the same
+                // way — in this path no check actually ran, so every
+                // row is synthesized from the build error. (In the
+                // success path the probe still always runs; that
+                // behavior is unchanged.)
                 let timestamp = chrono::Utc::now().to_rfc3339();
 
                 let mut checks: Vec<CheckResult> =
                     all_checks_with_options(ttl, method_filter, retention_threshold)
                         .iter()
                         .map(|c| {
-                            fail_result(
-                                c.name(),
-                                &endpoint,
-                                timestamp.clone(),
-                                &e,
-                                format!("Build RpcClient for {endpoint}."),
-                            )
+                            if method_filter.is_some_and(|m| m != c.name()) {
+                                skip_result(c.name(), &endpoint, timestamp.clone())
+                            } else {
+                                fail_result(
+                                    c.name(),
+                                    &endpoint,
+                                    timestamp.clone(),
+                                    &e,
+                                    format!("Build RpcClient for {endpoint}."),
+                                )
+                            }
                         })
                         .collect();
 
                 // Also add HTTP connectivity as a check.
+                let connectivity =
+                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await;
                 checks.insert(
                     0,
-                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await,
+                    if method_filter.is_some_and(|m| m != "httpConnectivity") {
+                        skip_result("httpConnectivity", &endpoint, timestamp.clone())
+                    } else {
+                        connectivity
+                    },
                 );
 
                 // Client initialization failed — no retry loop was executed.
@@ -344,7 +363,11 @@ pub(crate) fn aggregate(per_run: &[Vec<CheckResult>]) -> Vec<CheckResult> {
             );
             details.insert(
                 "latency_avg_ms".to_string(),
-                Value::from(avg_ms.expect("avg_ms computed when durations are non-empty") as f64),
+                // All three latency figures are integers (audit F13):
+                // the average is already integer-truncated above
+                // (`sum / count`), so emitting it as a float only
+                // made the JSON types inconsistent with min/max.
+                Value::from(avg_ms.expect("avg_ms computed when durations are non-empty")),
             );
             result.details = Some(details);
         }

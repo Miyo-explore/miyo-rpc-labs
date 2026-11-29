@@ -53,7 +53,11 @@ miyo-rpc check --help
 > with `evidence` set to `"Skipped: --method filter does not match this
 > check."`. (`contractTtl` is only in the list when `--contract` is given
 > or `--method contractTtl` is requested; without `--contract` it reports
-> `SKIP` instead of running.)
+> `SKIP` instead of running.) Exception: when the client cannot even be
+> built (e.g. an invalid URL), no check runs and the report is
+> synthesized from that build error — there the filter applies to every
+> row including `httpConnectivity`, so `--method getHealth` against an
+> invalid URL reports 12 `SKIP` + 1 `FAIL` instead of 13 `FAIL`.
 
 > **`--user-agent` / `--max-response-bytes` / `--no-follow-redirects`:** all
 > three apply to the `check` subcommand only. The `--compare` endpoint
