@@ -1,7 +1,9 @@
 //! [`ContractTtlCheck`]: the built-in `contractTtl` check.
 
 use crate::client::RpcClient;
-use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence, parse_u64_field};
+use crate::diagnostics::helpers::{
+    fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
+};
 use crate::diagnostics::types::{CheckResult, CheckStatus, IssueCategory, RpcCheck};
 use crate::diagnostics::xdr::{
     contract_code_ledger_key, contract_instance_ledger_key, parse_instance_executable,
@@ -56,7 +58,9 @@ pub struct TtlCheckConfig {
 ///
 /// The check only runs when a contract was supplied (`--contract`): with
 /// no contract it reports `Skip`. It makes three RPC calls per run
-/// (`getLatestLedger` + two `getLedgerEntries`), all read-only.
+/// (`getLatestLedger` + two `getLedgerEntries`), all read-only;
+/// `duration_ms` is the sum of the calls that ran, not just the last
+/// one (audit F11).
 #[derive(Debug, Clone, Copy)]
 pub struct ContractTtlCheck {
     /// The contract to check. `None` means no `--contract` was given:
@@ -103,9 +107,9 @@ impl RpcCheck for ContractTtlCheck {
             let contract_strkey = crate::network::encode_contract_id(&contract_id);
 
             // 1. Resolve the latest ledger sequence.
-            let sequence = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((_, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => seq,
+            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
+                Ok((info, result)) => match parse_ledger_sequence(&result) {
+                    Some(seq) => (info.duration.as_millis() as u64, seq),
                     None => {
                         return fail_result(
                             method,
@@ -145,13 +149,23 @@ impl RpcCheck for ContractTtlCheck {
             {
                 Ok(v) => v,
                 Err(e) => {
-                    return fail_result(method, &endpoint, timestamp, &e, instance_evidence);
+                    return fail_result_with_duration(
+                        method,
+                        &endpoint,
+                        timestamp,
+                        &e,
+                        instance_evidence,
+                        Some(latest_ms),
+                    );
                 }
             };
+            // Duration so far: the `getLatestLedger` resolution plus
+            // this `getLedgerEntries` call (audit F11/F8).
+            let instance_ms = latest_ms + info.duration.as_millis() as u64;
             let entries = match result.get("entries").and_then(Value::as_array) {
                 Some(entries) => entries,
                 None => {
-                    return fail_result(
+                    return fail_result_with_duration(
                         method,
                         &endpoint,
                         timestamp,
@@ -159,6 +173,7 @@ impl RpcCheck for ContractTtlCheck {
                             "getLedgerEntries result has no 'entries' array".to_string(),
                         ),
                         instance_evidence,
+                        Some(instance_ms),
                     );
                 }
             };
@@ -168,7 +183,7 @@ impl RpcCheck for ContractTtlCheck {
             let instance = match instance {
                 Some(entry) => entry,
                 None => {
-                    return fail_result(
+                    return fail_result_with_duration(
                         method,
                         &endpoint,
                         timestamp,
@@ -176,13 +191,14 @@ impl RpcCheck for ContractTtlCheck {
                             "contract instance entry not found for {contract_strkey} (contract may be archived, expired, or never deployed)"
                         )),
                         instance_evidence,
+                        Some(instance_ms),
                     );
                 }
             };
             let instance_live = match parse_u64_field(instance, "liveUntilLedgerSeq") {
                 Some(live) => live,
                 None => {
-                    return fail_result(
+                    return fail_result_with_duration(
                         method,
                         &endpoint,
                         timestamp,
@@ -191,6 +207,7 @@ impl RpcCheck for ContractTtlCheck {
                                 .to_string(),
                         ),
                         instance_evidence,
+                        Some(instance_ms),
                     );
                 }
             };
@@ -199,7 +216,7 @@ impl RpcCheck for ContractTtlCheck {
             let executable = match parse_instance_executable(instance_xdr) {
                 Some(executable) => executable,
                 None => {
-                    return fail_result(
+                    return fail_result_with_duration(
                         method,
                         &endpoint,
                         timestamp,
@@ -208,12 +225,16 @@ impl RpcCheck for ContractTtlCheck {
                                 .to_string(),
                         ),
                         instance_evidence,
+                        Some(instance_ms),
                     );
                 }
             };
 
             // 3. Fetch the code entry — only Wasm executables have one.
-            let mut duration_ms = info.duration.as_millis() as u64;
+            // `duration_ms` accumulates all calls so far (audit F11):
+            // the `getLatestLedger` resolution plus the instance fetch;
+            // the code fetch below adds to it instead of replacing it.
+            let mut duration_ms = instance_ms;
             let mut http_status = info.status;
             let (code_remaining, code_live, code_wasm_hash, code_executable) = match executable {
                 InstanceExecutable::Wasm(wasm_hash) => {
@@ -231,15 +252,25 @@ impl RpcCheck for ContractTtlCheck {
                     {
                         Ok(v) => v,
                         Err(e) => {
-                            return fail_result(method, &endpoint, timestamp, &e, code_evidence);
+                            return fail_result_with_duration(
+                                method,
+                                &endpoint,
+                                timestamp,
+                                &e,
+                                code_evidence,
+                                Some(duration_ms),
+                            );
                         }
                     };
-                    duration_ms = code_info.duration.as_millis() as u64;
+                    // Add, don't replace: the code fetch is the third
+                    // call of this check (audit F11).
+                    duration_ms += code_info.duration.as_millis() as u64;
                     http_status = code_info.status;
+                    let code_ms = duration_ms;
                     let code_entries = match code_result.get("entries").and_then(Value::as_array) {
                         Some(entries) => entries,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -247,6 +278,7 @@ impl RpcCheck for ContractTtlCheck {
                                     "getLedgerEntries result has no 'entries' array".to_string(),
                                 ),
                                 code_evidence,
+                                Some(code_ms),
                             );
                         }
                     };
@@ -256,7 +288,7 @@ impl RpcCheck for ContractTtlCheck {
                     let code = match code {
                         Some(entry) => entry,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -268,13 +300,14 @@ impl RpcCheck for ContractTtlCheck {
                                         .collect::<String>()
                                 )),
                                 code_evidence,
+                                Some(code_ms),
                             );
                         }
                     };
                     let code_live = match parse_u64_field(code, "liveUntilLedgerSeq") {
                         Some(live) => live,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -283,6 +316,7 @@ impl RpcCheck for ContractTtlCheck {
                                         .to_string(),
                                 ),
                                 code_evidence,
+                                Some(code_ms),
                             );
                         }
                     };

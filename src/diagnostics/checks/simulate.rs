@@ -2,7 +2,7 @@
 //! check, replaying the embedded Testnet probe transaction.
 
 use crate::client::RpcClient;
-use crate::diagnostics::helpers::{fail_result, parse_u64_field};
+use crate::diagnostics::helpers::{fail_result, fail_result_with_duration, parse_u64_field};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
 use serde_json::Value;
@@ -88,9 +88,9 @@ impl RpcCheck for SimulateTransactionCheck {
 
             // 1. Resolve the network: the probe envelope is only valid
             // on Testnet.
-            let passphrase = match client.call::<Value>("getNetwork", None).await {
-                Ok((_, result)) => match result.get("passphrase").and_then(Value::as_str) {
-                    Some(passphrase) => passphrase.to_string(),
+            let (net_ms, passphrase) = match client.call::<Value>("getNetwork", None).await {
+                Ok((info, result)) => match result.get("passphrase").and_then(Value::as_str) {
+                    Some(passphrase) => (info.duration.as_millis() as u64, passphrase.to_string()),
                     None => {
                         return fail_result(
                             method,
@@ -148,6 +148,10 @@ impl RpcCheck for SimulateTransactionCheck {
             );
             match client.call::<Value>(method, Some(params)).await {
                 Ok((info, result)) => {
+                    // `duration_ms` sums both RPC calls in this check
+                    // (audit F11): the `getNetwork` resolution plus the
+                    // `simulateTransaction` call.
+                    let call_ms = net_ms + info.duration.as_millis() as u64;
                     // A result-level `error` means the invocation itself
                     // failed (e.g. the probe's on-chain state moved on):
                     // the method answered, but the check cannot prove it
@@ -156,7 +160,7 @@ impl RpcCheck for SimulateTransactionCheck {
                     // supports `simulateTransaction`; the probe
                     // invocation is what no longer simulates.
                     if let Some(error) = result.get("error").and_then(Value::as_str) {
-                        return fail_result(
+                        return fail_result_with_duration(
                             method,
                             &endpoint,
                             timestamp,
@@ -164,12 +168,13 @@ impl RpcCheck for SimulateTransactionCheck {
                                 "simulation of the Testnet probe transaction failed: {error}"
                             )),
                             evidence,
+                            Some(call_ms),
                         );
                     }
                     let results = match result.get("results").and_then(Value::as_array) {
                         Some(results) => results,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -178,11 +183,12 @@ impl RpcCheck for SimulateTransactionCheck {
                                         .to_string(),
                                 ),
                                 evidence,
+                                Some(call_ms),
                             );
                         }
                     };
 
-                    let duration_ms = info.duration.as_millis() as u64;
+                    let duration_ms = call_ms;
                     let mut details = serde_json::Map::new();
                     details.insert(
                         "description".to_string(),
@@ -243,7 +249,14 @@ impl RpcCheck for SimulateTransactionCheck {
                         evidence: Some(evidence),
                     }
                 }
-                Err(e) => fail_result(method, &endpoint, timestamp, &e, evidence),
+                Err(e) => fail_result_with_duration(
+                    method,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    evidence,
+                    Some(net_ms),
+                ),
             }
         })
     }

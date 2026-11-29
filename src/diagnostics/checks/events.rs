@@ -1,7 +1,9 @@
 //! [`GetEventsCheck`]: the built-in `getEvents` check.
 
 use crate::client::RpcClient;
-use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence};
+use crate::diagnostics::helpers::{
+    fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
+};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
 use serde_json::Value;
@@ -44,9 +46,9 @@ impl RpcCheck for GetEventsCheck {
             // rejected when startLedger is outside the retained window, so
             // a hardcoded ledger would rot. The latest ledger is always in
             // range (startLedger is inclusive).
-            let sequence = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((_, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => seq,
+            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
+                Ok((info, result)) => match parse_ledger_sequence(&result) {
+                    Some(seq) => (info.duration.as_millis() as u64, seq),
                     None => {
                         return fail_result(
                             method,
@@ -85,7 +87,7 @@ impl RpcCheck for GetEventsCheck {
                     let events = match result.get("events").and_then(Value::as_array) {
                         Some(events) => events,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -93,10 +95,14 @@ impl RpcCheck for GetEventsCheck {
                                     "getEvents result has no 'events' array".to_string(),
                                 ),
                                 evidence,
+                                Some(latest_ms + info.duration.as_millis() as u64),
                             );
                         }
                     };
-                    let duration_ms = info.duration.as_millis() as u64;
+                    // `duration_ms` sums both RPC calls in this check
+                    // (audit F11): the `getLatestLedger` resolution
+                    // plus the `getEvents` page fetch.
+                    let duration_ms = latest_ms + info.duration.as_millis() as u64;
                     let mut details = serde_json::Map::new();
                     details.insert(
                         "description".to_string(),
@@ -117,11 +123,25 @@ impl RpcCheck for GetEventsCheck {
                         "events_returned".to_string(),
                         Value::Number(serde_json::Number::from(events.len())),
                     );
-                    if let Some(v) = result.get("latestLedger") {
-                        details.insert("latest_ledger".to_string(), v.clone());
+                    // Normalize `latestLedger` / `oldestLedger` to
+                    // numbers via `parse_u64_field` (audit F12): the
+                    // RPC serializes them as a string in some
+                    // responses and as a number in others, and cloning
+                    // the raw value leaked the string form into this
+                    // check's report while `getLedgers` already
+                    // normalized the same fields. An unparseable value
+                    // omits the field, as in `getLedgers`.
+                    if let Some(latest) = parse_u64_field(&result, "latestLedger") {
+                        details.insert(
+                            "latest_ledger".to_string(),
+                            Value::Number(serde_json::Number::from(latest)),
+                        );
                     }
-                    if let Some(v) = result.get("oldestLedger") {
-                        details.insert("oldest_ledger".to_string(), v.clone());
+                    if let Some(oldest) = parse_u64_field(&result, "oldestLedger") {
+                        details.insert(
+                            "oldest_ledger".to_string(),
+                            Value::Number(serde_json::Number::from(oldest)),
+                        );
                     }
                     details.insert(
                         "has_cursor".to_string(),
@@ -146,7 +166,14 @@ impl RpcCheck for GetEventsCheck {
                         evidence: Some(evidence),
                     }
                 }
-                Err(e) => fail_result(method, &endpoint, timestamp, &e, evidence),
+                Err(e) => fail_result_with_duration(
+                    method,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    evidence,
+                    Some(latest_ms),
+                ),
             }
         })
     }

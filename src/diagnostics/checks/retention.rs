@@ -2,7 +2,9 @@
 
 use super::ledgers::GET_LEDGERS_PAGE_LIMIT;
 use crate::client::RpcClient;
-use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence, parse_u64_field};
+use crate::diagnostics::helpers::{
+    fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
+};
 use crate::diagnostics::types::{CheckResult, CheckStatus, IssueCategory, RpcCheck};
 use crate::error::MiyoError;
 use serde_json::Value;
@@ -42,12 +44,16 @@ pub const DEFAULT_MIN_RETENTION: u64 = LEDGERS_PER_DAY;
 /// consistent with the Warn tier: counted in `ran`, not in `passed`,
 /// exit code unchanged. **Exception: zero retained ledgers is a `Fail`,
 /// not a `Warn` — an endpoint keeping no history at all is not merely
-/// short on history.** A response with no usable `oldestLedger` is a
-/// `Skip` (the window cannot be computed), not a Fail. An RPC or
+/// short on history.** A response with no usable `latestLedger` or
+/// `oldestLedger` is a `Skip` (the window cannot be computed), not a
+/// Fail — the old code silently substituted the `getLatestLedger`
+/// sequence for a missing `latestLedger`, which masked a malformed
+/// response and could misstate the window (audit F10). An RPC or
 /// transport error, or a malformed response, is a `Fail` like the other
 /// checks. Runs by default — it needs no new input, unlike
 /// `contractTtl`. It makes two RPC calls per run (`getLatestLedger` +
-/// `getLedgers`), all read-only.
+/// `getLedgers`), all read-only; `duration_ms` is the sum of both
+/// calls, not just the last one (audit F11).
 #[derive(Debug, Clone, Copy)]
 pub struct RetentionWindowCheck {
     /// Warn threshold in ledgers (inclusive).
@@ -69,9 +75,9 @@ impl RpcCheck for RetentionWindowCheck {
             let method = "retentionWindow";
 
             // 1. Resolve the latest ledger sequence.
-            let sequence = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((_, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => seq,
+            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
+                Ok((info, result)) => match parse_ledger_sequence(&result) {
+                    Some(seq) => (info.duration.as_millis() as u64, seq),
                     None => {
                         return fail_result(
                             method,
@@ -108,11 +114,18 @@ impl RpcCheck for RetentionWindowCheck {
             let (info, result) = match client.call::<Value>("getLedgers", Some(params)).await {
                 Ok(v) => v,
                 Err(e) => {
-                    return fail_result(method, &endpoint, timestamp, &e, evidence);
+                    return fail_result_with_duration(
+                        method,
+                        &endpoint,
+                        timestamp,
+                        &e,
+                        evidence,
+                        Some(latest_ms),
+                    );
                 }
             };
             if result.get("ledgers").and_then(Value::as_array).is_none() {
-                return fail_result(
+                return fail_result_with_duration(
                     method,
                     &endpoint,
                     timestamp,
@@ -120,9 +133,35 @@ impl RpcCheck for RetentionWindowCheck {
                         "getLedgers result has no 'ledgers' array".to_string(),
                     ),
                     evidence,
+                    Some(latest_ms + info.duration.as_millis() as u64),
                 );
             }
-            let latest = parse_u64_field(&result, "latestLedger").unwrap_or(sequence);
+            // A missing `latestLedger` is a Skip, not a silent fallback
+            // to the `getLatestLedger` sequence (audit F10): the
+            // fallback substituted a different ledger for the page's
+            // own latest ledger, masking a malformed response — and
+            // the sibling `oldestLedger` field one branch below
+            // already Skips when unusable.
+            let latest = match parse_u64_field(&result, "latestLedger") {
+                Some(latest) => latest,
+                None => {
+                    return CheckResult {
+                        name: method.to_string(),
+                        status: CheckStatus::Skip,
+                        timestamp,
+                        duration_ms: None,
+                        http_status: None,
+                        endpoint: endpoint.clone(),
+                        details: None,
+                        error: None,
+                        error_message: None,
+                        evidence: Some(
+                            "getLedgers result has no 'latestLedger' field: the retention window cannot be computed."
+                                .to_string(),
+                        ),
+                    };
+                }
+            };
             let oldest = match parse_u64_field(&result, "oldestLedger") {
                 Some(oldest) => oldest,
                 None => {
@@ -172,7 +211,10 @@ impl RpcCheck for RetentionWindowCheck {
                 (None, None)
             };
 
-            let duration_ms = info.duration.as_millis() as u64;
+            // `duration_ms` sums both RPC calls in this check
+            // (audit F11): the `getLatestLedger` resolution plus the
+            // `getLedgers` page fetch.
+            let duration_ms = latest_ms + info.duration.as_millis() as u64;
             let mut details = serde_json::Map::new();
             details.insert(
                 "description".to_string(),

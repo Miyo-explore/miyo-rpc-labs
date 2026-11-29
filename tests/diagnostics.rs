@@ -81,6 +81,53 @@ async fn test_http_500_error() {
     assert!(result.err().unwrap().to_string().contains("500"));
 }
 
+/// A failed check carries the HTTP status in the report's top-level
+/// `http_status` field (audit F8), not only inside `error_message`.
+#[tokio::test]
+async fn test_http_500_failure_carries_http_status() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    server
+        .mock("POST", "/")
+        .with_status(500)
+        .with_header("content-type", "text/plain")
+        .with_body("Internal Server Error")
+        .create_async()
+        .await;
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+
+    let check = find_check(&report, "getHealth");
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert_eq!(check.http_status, Some(500));
+    assert!(
+        check.error_message.as_deref().unwrap_or("").contains("500"),
+        "error message must still name the status: {:?}",
+        check.error_message
+    );
+
+    // The JSON output carries the status as a top-level field on the
+    // check, not only inside the message string.
+    let json_output = miyo_rpc::output::format_json(&report).expect("JSON serialization");
+    let parsed: Value = serde_json::from_str(&json_output).expect("valid JSON");
+    let health_json = parsed["checks"]
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .find(|c| c["name"] == "getHealth")
+        .expect("getHealth in JSON output");
+    assert_eq!(health_json["http_status"], Value::from(500u64));
+}
+
 /// Test HTTP 404 error.
 #[tokio::test]
 async fn test_http_404_error() {
@@ -1772,6 +1819,12 @@ async fn test_multi_run_aggregates_latency() {
     assert!(details.contains_key("latency_min_ms"));
     assert!(details.contains_key("latency_max_ms"));
     assert!(details.contains_key("latency_avg_ms"));
+    // Audit F13: the average is an integer like min/max, not a float.
+    assert!(
+        details.get("latency_avg_ms").is_some_and(Value::is_u64),
+        "latency_avg_ms must be an integer: {:?}",
+        details.get("latency_avg_ms")
+    );
     assert_eq!(details.get("run_count"), Some(&serde_json::json!(3)));
 }
 
@@ -1845,6 +1898,42 @@ async fn test_client_init_failure_reports_one_run() {
         assert_eq!(c.status, miyo_rpc::CheckStatus::Fail);
     }
     assert!(!report.endpoint.contains("secret"));
+}
+
+/// When the client cannot be built, the `--method` filter applies in
+/// the error path too (audit F14): `--method getHealth` against an
+/// invalid URL reports 12 Skip + 1 Fail, not 13 Fail.
+#[tokio::test]
+async fn test_client_init_failure_applies_method_filter() {
+    let report = DiagnosticReport::run_all(
+        "ftp://example.com/rpc",
+        Duration::from_millis(100),
+        Some("getHealth"),
+        1,
+    )
+    .await;
+
+    assert_eq!(report.runs, 1);
+    assert_eq!(report.summary.total_runs, 1);
+    assert_eq!(report.summary.skipped, 12);
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.passed, 0);
+    let health = report
+        .checks
+        .iter()
+        .find(|c| c.name == "getHealth")
+        .expect("getHealth present");
+    assert_eq!(health.status, miyo_rpc::CheckStatus::Fail);
+    for c in &report.checks {
+        if c.name != "getHealth" {
+            assert_eq!(
+                c.status,
+                miyo_rpc::CheckStatus::Skip,
+                "{} should be skipped by the filter, not failed",
+                c.name
+            );
+        }
+    }
 }
 
 // ────────────────────────────
@@ -3778,6 +3867,50 @@ async fn test_get_events_empty_page_passes() {
     assert_eq!(details.get("has_cursor"), Some(&Value::Bool(false)));
 }
 
+/// `getEvents` normalizes `latestLedger` / `oldestLedger` to numbers
+/// (audit F12): the RPC serializes them as strings in some responses,
+/// and the raw string form used to leak into this check's report while
+/// `getLedgers` already normalized the same fields.
+#[tokio::test]
+async fn test_get_events_normalizes_string_ledger_fields() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_latest_ledger(&mut server, json!(2002985));
+    mock_get_events_result(
+        &mut server,
+        json!({
+            "events": [],
+            "latestLedger": "2002985",
+            "oldestLedger": "2002900"
+        }),
+    );
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+
+    let check = find_check(&report, "getEvents");
+    assert_eq!(check.status, CheckStatus::Pass);
+    let details = check.details.as_ref().expect("getEvents details");
+    assert_eq!(
+        details.get("latest_ledger"),
+        Some(&Value::from(2002985u64)),
+        "string latestLedger must be normalized to a number"
+    );
+    assert_eq!(
+        details.get("oldest_ledger"),
+        Some(&Value::from(2002900u64)),
+        "string oldestLedger must be normalized to a number"
+    );
+}
+
 /// When `getLatestLedger` fails, `getEvents` cannot resolve a startLedger
 /// and must Fail (not silently probe with a guessed ledger).
 #[tokio::test]
@@ -4425,6 +4558,50 @@ async fn test_get_transactions_empty_page_passes() {
         Some(&Value::from(0u64))
     );
     assert_eq!(details.get("has_cursor"), Some(&Value::Bool(false)));
+}
+
+/// `getTransactions` already normalized `latestLedger` / `oldestLedger`
+/// via `parse_u64_field` (audit F12 asked to audit it the same way as
+/// `getEvents`): this locks in that string-form fields come out as
+/// numbers, not raw strings.
+#[tokio::test]
+async fn test_get_transactions_normalizes_string_ledger_fields() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_latest_ledger(&mut server, json!("5841158"));
+    mock_get_transactions_result(
+        &mut server,
+        json!({
+            "transactions": [],
+            "latestLedger": "5841158",
+            "oldestLedger": "5720199"
+        }),
+    );
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+
+    let check = find_check(&report, "getTransactions");
+    assert_eq!(check.status, CheckStatus::Pass);
+    let details = check.details.as_ref().expect("getTransactions details");
+    assert_eq!(
+        details.get("latest_ledger"),
+        Some(&Value::from(5841158u64)),
+        "string latestLedger must be normalized to a number"
+    );
+    assert_eq!(
+        details.get("oldest_ledger"),
+        Some(&Value::from(5720199u64)),
+        "string oldestLedger must be normalized to a number"
+    );
 }
 
 /// When `getLatestLedger` fails, `getTransactions` cannot resolve a
@@ -6857,6 +7034,37 @@ fn mock_retention_ledgers(server: &mut mockito::Server, latest: u64, oldest: Opt
         .create();
 }
 
+/// Mock `getLatestLedger` (sequence) and one page of `getLedgers` whose
+/// result omits `latestLedger` but carries `oldestLedger` (the F10 Skip
+/// case: no usable `latestLedger`).
+fn mock_retention_ledgers_without_latest(server: &mut mockito::Server, latest: u64, oldest: u64) {
+    mock_latest_ledger(server, json!(latest));
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getLedgers",
+            "params": {"startLedger": latest, "pagination": {"limit": 2}}
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "ledgers": [
+                    {"hash": "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984", "sequence": latest, "ledgerCloseTime": "1765223032"}
+                ],
+                "oldestLedger": oldest,
+                "oldestLedgerCloseTime": 1765223032,
+                "cursor": ""
+            }
+        })))
+        .create();
+}
+
 /// Run only the `retentionWindow` check against the mock server, with
 /// the given threshold.
 async fn run_retention_window(url: &str, threshold: u64) -> DiagnosticReport {
@@ -7032,6 +7240,68 @@ async fn test_retention_window_skip_without_oldest_ledger() {
     );
 }
 
+/// A response with no `latestLedger` cannot be judged either: Skip,
+/// not a silent fallback to the `getLatestLedger` sequence (audit
+/// F10) — the fallback substituted a different ledger for the page's
+/// own latest ledger, masking a malformed response.
+#[tokio::test]
+async fn test_retention_window_skip_without_latest_ledger() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_retention_ledgers_without_latest(&mut server, RETENTION_LATEST, 980_000);
+
+    let report = run_retention_window(&url, 17_280).await;
+
+    let check = find_check(&report, "retentionWindow");
+    assert_eq!(check.status, CheckStatus::Skip);
+    assert!(
+        check
+            .evidence
+            .as_deref()
+            .unwrap_or("")
+            .contains("latestLedger"),
+        "skip evidence must name the missing field"
+    );
+}
+
+/// Multi-call checks report the sum of their calls' durations (audit
+/// F11), not just the last call's. mockito 1.7 has no response-delay
+/// support, so an exact sum cannot be asserted against a mock server;
+/// this locks in that the summed duration is present on the success
+/// path (the accumulation itself is the per-call `duration` reads in
+/// the check).
+#[tokio::test]
+async fn test_retention_window_duration_sums_calls() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_retention_ledgers(&mut server, RETENTION_LATEST, Some(980_000));
+
+    let report = run_retention_window(&url, 17_280).await;
+
+    let check = find_check(&report, "retentionWindow");
+    assert_eq!(check.status, CheckStatus::Pass);
+    assert!(
+        check.duration_ms.is_some(),
+        "the summed multi-call duration must be present"
+    );
+}
+
 /// A JSON-RPC error from `getLedgers` is a Fail with an error shape.
 #[tokio::test]
 async fn test_retention_window_fails_on_rpc_error() {
@@ -7055,6 +7325,45 @@ async fn test_retention_window_fails_on_rpc_error() {
     assert_eq!(
         error_shape_of(&report, "retentionWindow").as_deref(),
         Some("invalid_params")
+    );
+}
+
+/// A `retentionWindow` failure after the first call succeeded carries
+/// that call's duration and the HTTP status (audit F8): the failure
+/// reports the time already spent instead of `duration_ms: null`, and
+/// the 500 as a top-level `http_status`, not only in the message.
+#[tokio::test]
+async fn test_retention_window_failure_carries_status_and_duration() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    mock_latest_ledger(&mut server, json!(RETENTION_LATEST));
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getLedgers""#.to_string(),
+        ))
+        .with_status(500)
+        .with_header("content-type", "text/plain")
+        .with_body("Internal Server Error")
+        .create_async()
+        .await;
+
+    let report = run_retention_window(&url, 17_280).await;
+
+    let check = find_check(&report, "retentionWindow");
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert_eq!(check.http_status, Some(500));
+    assert!(
+        check.duration_ms.is_some(),
+        "the completed getLatestLedger call's duration must be carried into the failure"
     );
 }
 

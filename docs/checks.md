@@ -54,7 +54,11 @@ method check in isolation (the HTTP connectivity check always runs regardless).
   `--min-retention` (default 17280 ledgers, ≈ 1 day); the boundary is
   inclusive. **Zero retained ledgers is a `Fail`, not a `Warn`: the
   endpoint keeps no history at all.** A response with no usable
-  `oldestLedger` is a `Skip` — the window cannot be computed — not a Fail.
+  `latestLedger` or `oldestLedger` is a `Skip` — the window cannot be
+  computed — not a Fail. (A missing `latestLedger` used to fall back
+  silently to the `getLatestLedger` sequence; that hid a malformed
+  response and could misstate the window, so it Skips like the
+  `oldestLedger` case.)
 - **Skip** — the check was not attempted (for example, because `--method`
   selected a different check). `contractTtl` Skips when it was explicitly
   requested (`--method contractTtl`) but no `--contract` was given; with

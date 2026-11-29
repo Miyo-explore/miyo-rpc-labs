@@ -2,7 +2,9 @@
 //! `getTransactions` (plural) and `getTransaction` (singular) checks.
 
 use crate::client::RpcClient;
-use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence, parse_u64_field};
+use crate::diagnostics::helpers::{
+    fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
+};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
 use serde_json::Value;
@@ -50,9 +52,9 @@ impl RpcCheck for GetTransactionsCheck {
             // rejected when startLedger is outside the retained window, so
             // a hardcoded ledger would rot. The latest ledger is always in
             // range (startLedger is inclusive).
-            let sequence = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((_, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => seq,
+            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
+                Ok((info, result)) => match parse_ledger_sequence(&result) {
+                    Some(seq) => (info.duration.as_millis() as u64, seq),
                     None => {
                         return fail_result(
                             method,
@@ -91,7 +93,7 @@ impl RpcCheck for GetTransactionsCheck {
                     let transactions = match result.get("transactions").and_then(Value::as_array) {
                         Some(transactions) => transactions,
                         None => {
-                            return fail_result(
+                            return fail_result_with_duration(
                                 method,
                                 &endpoint,
                                 timestamp,
@@ -100,10 +102,14 @@ impl RpcCheck for GetTransactionsCheck {
                                         .to_string(),
                                 ),
                                 evidence,
+                                Some(latest_ms + info.duration.as_millis() as u64),
                             );
                         }
                     };
-                    let duration_ms = info.duration.as_millis() as u64;
+                    // `duration_ms` sums both RPC calls in this check
+                    // (audit F11): the `getLatestLedger` resolution
+                    // plus the `getTransactions` page fetch.
+                    let duration_ms = latest_ms + info.duration.as_millis() as u64;
                     let mut details = serde_json::Map::new();
                     details.insert(
                         "description".to_string(),
@@ -156,7 +162,14 @@ impl RpcCheck for GetTransactionsCheck {
                         evidence: Some(evidence),
                     }
                 }
-                Err(e) => fail_result(method, &endpoint, timestamp, &e, evidence),
+                Err(e) => fail_result_with_duration(
+                    method,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    evidence,
+                    Some(latest_ms),
+                ),
             }
         })
     }
@@ -196,9 +209,9 @@ impl RpcCheck for GetTransactionCheck {
 
             // 1. Resolve startLedger from getLatestLedger (same as the
             // getTransactions check: a hardcoded ledger would rot).
-            let sequence = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((_, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => seq,
+            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
+                Ok((info, result)) => match parse_ledger_sequence(&result) {
+                    Some(seq) => (info.duration.as_millis() as u64, seq),
                     None => {
                         return fail_result(
                             method,
@@ -233,23 +246,29 @@ impl RpcCheck for GetTransactionCheck {
             let page_evidence = format!(
                 "Sent JSON-RPC 2.0 POST to {endpoint} with method 'getTransactions' and params {{startLedger: {sequence}, pagination: {{limit: {GET_TRANSACTIONS_PAGE_LIMIT}}}}} (startLedger resolved from getLatestLedger)."
             );
+            // Duration so far (audit F11/F8): the `getLatestLedger`
+            // resolution, plus the `getTransactions` page fetch once it
+            // completes.
+            let mut page_ms = latest_ms;
             let tx_hash = match client
                 .call::<Value>("getTransactions", Some(page_params))
                 .await
             {
-                Ok((_, result)) => match result.get("transactions").and_then(Value::as_array) {
-                    Some(transactions) => match transactions.first() {
-                        // Live `getTransactions` pages carry the hash as
-                        // `txHash`; older RPC versions returned `hash`.
-                        // Accept both, preferring the live field.
-                        Some(tx) => match tx
-                            .get("txHash")
-                            .or_else(|| tx.get("hash"))
-                            .and_then(Value::as_str)
-                        {
-                            Some(hash) => hash.to_string(),
-                            None => {
-                                return fail_result(
+                Ok((page_info, result)) => {
+                    page_ms += page_info.duration.as_millis() as u64;
+                    match result.get("transactions").and_then(Value::as_array) {
+                        Some(transactions) => match transactions.first() {
+                            // Live `getTransactions` pages carry the hash as
+                            // `txHash`; older RPC versions returned `hash`.
+                            // Accept both, preferring the live field.
+                            Some(tx) => match tx
+                                .get("txHash")
+                                .or_else(|| tx.get("hash"))
+                                .and_then(Value::as_str)
+                            {
+                                Some(hash) => hash.to_string(),
+                                None => {
+                                    return fail_result_with_duration(
                                     method,
                                     &endpoint,
                                     timestamp,
@@ -258,13 +277,14 @@ impl RpcCheck for GetTransactionCheck {
                                             .to_string(),
                                     ),
                                     page_evidence,
+                                    Some(page_ms),
                                 );
-                            }
-                        },
-                        None => {
-                            // No transaction exists to fetch: the method
-                            // was never exercised, so Skip, not Fail.
-                            return CheckResult {
+                                }
+                            },
+                            None => {
+                                // No transaction exists to fetch: the method
+                                // was never exercised, so Skip, not Fail.
+                                return CheckResult {
                                 name: method.to_string(),
                                 status: CheckStatus::Skip,
                                 timestamp,
@@ -278,22 +298,32 @@ impl RpcCheck for GetTransactionCheck {
                                     "{page_evidence} The latest ledger ({sequence}) holds no transactions, so there is no hash to call getTransaction with."
                                 )),
                             };
+                            }
+                        },
+                        None => {
+                            return fail_result_with_duration(
+                                method,
+                                &endpoint,
+                                timestamp,
+                                &MiyoError::MalformedStructure(
+                                    "getTransactions result has no 'transactions' array"
+                                        .to_string(),
+                                ),
+                                page_evidence,
+                                Some(page_ms),
+                            );
                         }
-                    },
-                    None => {
-                        return fail_result(
-                            method,
-                            &endpoint,
-                            timestamp,
-                            &MiyoError::MalformedStructure(
-                                "getTransactions result has no 'transactions' array".to_string(),
-                            ),
-                            page_evidence,
-                        );
                     }
-                },
+                }
                 Err(e) => {
-                    return fail_result(method, &endpoint, timestamp, &e, page_evidence);
+                    return fail_result_with_duration(
+                        method,
+                        &endpoint,
+                        timestamp,
+                        &e,
+                        page_evidence,
+                        Some(latest_ms),
+                    );
                 }
             };
 
@@ -313,7 +343,7 @@ impl RpcCheck for GetTransactionCheck {
                     // The status is the substance of the response: a
                     // result without it is malformed, not a Pass.
                     let Some(status) = status else {
-                        return fail_result(
+                        return fail_result_with_duration(
                             method,
                             &endpoint,
                             timestamp,
@@ -321,10 +351,15 @@ impl RpcCheck for GetTransactionCheck {
                                 "getTransaction result has no 'status' string".to_string(),
                             ),
                             evidence,
+                            Some(page_ms + info.duration.as_millis() as u64),
                         );
                     };
 
-                    let duration_ms = info.duration.as_millis() as u64;
+                    // `duration_ms` sums all three RPC calls in this
+                    // check (audit F11): the `getLatestLedger`
+                    // resolution, the `getTransactions` page fetch, and
+                    // the `getTransaction` call itself.
+                    let duration_ms = page_ms + info.duration.as_millis() as u64;
                     let mut details = serde_json::Map::new();
                     details.insert(
                         "description".to_string(),
@@ -389,7 +424,14 @@ impl RpcCheck for GetTransactionCheck {
                         evidence: Some(evidence),
                     }
                 }
-                Err(e) => fail_result(method, &endpoint, timestamp, &e, evidence),
+                Err(e) => fail_result_with_duration(
+                    method,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    evidence,
+                    Some(page_ms),
+                ),
             }
         })
     }
