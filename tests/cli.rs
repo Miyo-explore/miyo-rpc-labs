@@ -732,6 +732,104 @@ fn test_batch_timeout_secs_flag_accepted() {
 }
 
 #[test]
+fn test_batch_timeout_secs_zero_rejected() {
+    // Audit F9, batch half: a zero timeout is a usage error (exit code 2)
+    // rejected before any network request is made — same guard as `check`.
+    // The loopback URL refuses the connection, so a missing guard would
+    // run the batch and exit 1 instead.
+    let path = write_endpoints_file("miyo_batch_cli_timeout0.txt", "http://127.0.0.1:1\n");
+    let output = Command::new(BIN)
+        .args([
+            "batch",
+            "--file",
+            path.to_str().unwrap(),
+            "--timeout-secs",
+            "0",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "zero --timeout-secs should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("greater than 0"),
+        "stderr should mention the bound, got: {stderr}"
+    );
+}
+
+#[test]
+fn test_batch_runs_above_max_warns_and_clamps_to_ten() {
+    // Audit F9, batch half: --runs above the 10-run maximum is clamped
+    // to 10 with a warning on stderr instead of happening silently.
+    // The loopback URL refuses the connection immediately, so the run
+    // fails with code 1 (failed checks) — never code 2 — and the JSON
+    // report must show the effective run count actually executed.
+    let path = write_endpoints_file("miyo_batch_cli_runs99.txt", "http://127.0.0.1:1\n");
+    let output = Command::new(BIN)
+        .args([
+            "batch",
+            "--file",
+            path.to_str().unwrap(),
+            "--method",
+            "getHealth",
+            "--runs",
+            "99",
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "clamped --runs run should exit 1 (failed checks), got {:?}",
+        output.status.code()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("clamped to 10"),
+        "stderr should warn about the clamp, got: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("\"runs\": 10"),
+        "JSON report must show the clamped run count, got: {stdout}"
+    );
+}
+
+#[test]
+fn test_batch_endpoints_file_too_large_rejected() {
+    // Audit F5: an endpoints file over the 1 MiB cap is rejected with a
+    // clear error and exit code 2, before any endpoint is diagnosed.
+    let mut content = vec![b'#'; 1024 * 1024 + 1];
+    content.extend_from_slice(b"\nhttps://a.com\n");
+    let path = write_endpoints_file(
+        "miyo_batch_cli_toolarge.txt",
+        &String::from_utf8_lossy(&content),
+    );
+    let output = Command::new(BIN)
+        .args(["batch", "--file", path.to_str().unwrap()])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "oversized endpoints file should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("too large"),
+        "stderr should report the file as too large, got: {stderr}"
+    );
+}
+
+#[test]
 fn test_warn_only_run_exits_zero() {
     // #34: a Warn-only run must exit 0 — only Fail exits 1. The mock
     // endpoint returns the same ledger sequence + hash on every call,

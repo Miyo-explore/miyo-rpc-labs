@@ -275,6 +275,32 @@ fn run_check(args: CheckArgs) -> ExitCode {
 }
 
 fn run_batch(args: BatchArgs) -> ExitCode {
+    // Validate --timeout-secs before doing any network work: a zero
+    // timeout fails every check, so it is a usage error like the other
+    // bounds (audit F9, batch half — same guard as `run_check`).
+    if args.timeout_secs == 0 {
+        eprintln!("error: --timeout-secs must be greater than 0");
+        return ExitCode::from(2);
+    }
+
+    // Runs are clamped to [1, 10]; clamping down from above 10 is warned
+    // about on stderr instead of happening silently (audit F9, batch
+    // half — same warning as `run_check`).
+    if args.runs > 10 {
+        eprintln!(
+            "warning: --runs {} exceeds the maximum of 10; clamped to 10.",
+            args.runs
+        );
+    }
+
+    // Read the endpoints file up front so a file error (missing,
+    // oversized — audit F5) is reported as a clear error with exit 2
+    // instead of silently producing an empty report.
+    if let Err(e) = miyo_rpc::parse_endpoints_file(&args.file) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
     let report = rt.block_on(async { miyo_rpc::run_batch(&args).await });
     match args.output {

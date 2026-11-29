@@ -139,11 +139,12 @@ pub struct BatchArgs {
     #[arg(short, long, value_enum, default_value = "human")]
     pub output: OutputFormat,
 
-    /// Request timeout per endpoint in seconds (default: 15).
+    /// Request timeout per endpoint in seconds (default: 15). Must be greater than 0.
     #[arg(short = 't', long, default_value_t = 15)]
     pub timeout_secs: u64,
 
     /// Number of diagnostic runs per endpoint (default: 1, max: 10).
+    /// Values above 10 are clamped to 10 with a warning on stderr.
     #[arg(short = 'n', long = "runs", default_value_t = 1)]
     pub runs: u32,
 

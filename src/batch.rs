@@ -9,6 +9,8 @@
 //! - `--concurrency` is clamped to `[1, 32]` (default 8) — at most this many
 //!   endpoints are diagnosed in parallel.
 //! - At most [`MAX_ENDPOINTS`] endpoint lines are read from the file (DoS guard).
+//! - The endpoints file itself is capped at [`MAX_ENDPOINTS_FILE_BYTES`]
+//!   (1 MiB), checked via metadata before any content is read (audit F5).
 //! - `--runs` per endpoint is clamped to `[1, 10]`.
 
 use crate::diagnostics::DiagnosticReport;
@@ -16,6 +18,8 @@ use crate::output::{format_json, sanitize_url};
 use crate::SCHEMA_VERSION;
 use crate::VERSION;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -23,6 +27,14 @@ use url::Url;
 
 /// Maximum endpoint lines read from a file (DoS guard).
 pub const MAX_ENDPOINTS: usize = 1000;
+/// Maximum accepted size for an endpoints file (1 MiB).
+///
+/// Mirrors the `--params-file` cap in `src/main.rs` (`MAX_PARAMS_FILE_BYTES`).
+/// The size is checked via `metadata` *before* the file is opened, so an
+/// oversized file is rejected without buffering it into memory. The read is
+/// additionally capped (`take`) as defense in depth against a file that grows
+/// between the metadata check and the read.
+pub const MAX_ENDPOINTS_FILE_BYTES: u64 = 1024 * 1024;
 /// Hard ceiling for `--concurrency`.
 const MAX_CONCURRENCY: usize = 32;
 /// Hard ceiling for `--runs` per endpoint.
@@ -38,7 +50,8 @@ pub struct BatchEntry {
     /// Pre-serialized diagnostic report (present only for valid endpoints).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<serde_json::Value>,
-    /// Error message for an invalid line, e.g. a malformed URL.
+    /// Error message for an invalid line (e.g. a malformed URL) or for a
+    /// valid endpoint whose diagnostic task failed (audit F15).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -105,9 +118,38 @@ pub fn parse_endpoints(content: &str) -> Vec<String> {
 }
 
 /// Read an endpoints file and return the parsed (unvalidated) URLs.
+///
+/// Rejects unreadable paths, non-regular files (directories, etc.), and files
+/// larger than [`MAX_ENDPOINTS_FILE_BYTES`] — the size is checked via
+/// `metadata` before any content is read, so an oversized file is rejected
+/// without being buffered into memory (audit F5). A capped read (`take`)
+/// backs this up in case the file grew after the metadata check.
 pub fn parse_endpoints_file(path: &str) -> Result<Vec<String>, BatchParseError> {
-    let content = std::fs::read_to_string(path)
+    let meta = std::fs::metadata(path)
         .map_err(|e| BatchParseError(format!("cannot read file '{}': {e}", path)))?;
+    if !meta.is_file() {
+        return Err(BatchParseError(format!(
+            "endpoints file '{path}' is not a regular file"
+        )));
+    }
+    if meta.len() > MAX_ENDPOINTS_FILE_BYTES {
+        return Err(BatchParseError(format!(
+            "endpoints file '{path}' is too large: {} bytes (max {MAX_ENDPOINTS_FILE_BYTES} bytes)",
+            meta.len()
+        )));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| BatchParseError(format!("cannot read file '{}': {e}", path)))?;
+    let mut content = String::new();
+    let mut limited = file.take(MAX_ENDPOINTS_FILE_BYTES + 1);
+    limited
+        .read_to_string(&mut content)
+        .map_err(|e| BatchParseError(format!("cannot read file '{}': {e}", path)))?;
+    if content.len() as u64 > MAX_ENDPOINTS_FILE_BYTES {
+        return Err(BatchParseError(format!(
+            "endpoints file '{path}' is too large (max {MAX_ENDPOINTS_FILE_BYTES} bytes)"
+        )));
+    }
     Ok(parse_endpoints(&content))
 }
 
@@ -144,6 +186,12 @@ pub fn validate_endpoint(url: &str) -> Result<String, BatchParseError> {
 ///   - `2`: no valid endpoints were diagnosed (file error / all-invalid / empty).
 ///   - `1`: at least one valid endpoint had a failing check.
 ///   - `0`: valid endpoints exist and all passed.
+///
+/// A valid endpoint whose serialized report is missing (task error,
+/// serialization failure) counts as **failed**, never healthy (audit F15):
+/// a missing report is evidence of failure, not of a pass. The same
+/// fail-closed rule applies when a present report carries no usable
+/// `summary.failed` count.
 pub fn compute_summary(entries: &[BatchEntry]) -> BatchSummary {
     let total = entries.len();
     let valid = entries.iter().filter(|e| e.valid).count();
@@ -157,8 +205,7 @@ pub fn compute_summary(entries: &[BatchEntry]) -> BatchSummary {
                 .and_then(|r| r.get("summary"))
                 .and_then(|s| s.get("failed"))
                 .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                > 0
+                .is_none_or(|failed| failed > 0)
         })
         .count();
     let healthy = valid.saturating_sub(failed);
@@ -227,12 +274,17 @@ pub async fn run_batch(args: &crate::BatchArgs) -> BatchReport {
     let sem = Arc::new(Semaphore::new(concurrency));
     let mut set = tokio::task::JoinSet::new();
     let mut slots: Vec<Option<BatchEntry>> = vec![None; validated.len()];
+    // Sanitized raw lines, kept for the task-error path: a `JoinError`
+    // carries no endpoint, so the slot is recovered via the task id
+    // (audit F15) and the endpoint from this parallel vec.
+    let raw_lines: Vec<String> = validated.iter().map(|(raw, _)| sanitize_url(raw)).collect();
+    let mut id_to_slot: HashMap<tokio::task::Id, usize> = HashMap::new();
 
     for (i, (raw, res)) in validated.into_iter().enumerate() {
         let sem = Arc::clone(&sem);
         let method = args.method.clone();
         let net = args.expected_network.clone();
-        set.spawn(async move {
+        let handle = set.spawn(async move {
             let _permit = sem.acquire().await.expect("semaphore closed");
             let entry = match res {
                 Ok(url) => {
@@ -262,11 +314,29 @@ pub async fn run_batch(args: &crate::BatchArgs) -> BatchReport {
             };
             (i, entry)
         });
+        id_to_slot.insert(handle.id(), i);
     }
 
-    while let Some(res) = set.join_next().await {
-        if let Ok((i, entry)) = res {
-            slots[i] = Some(entry);
+    // A panicking/cancelled task used to leave its slot `None` and the
+    // endpoint vanished from the report with no error (audit F15). Record
+    // task errors as entries instead: the endpoint stays `valid` (it
+    // parsed fine) with no report, which `compute_summary` counts as
+    // failed — never healthy, never dropped.
+    while let Some(res) = set.join_next_with_id().await {
+        match res {
+            Ok((_id, (i, entry))) => {
+                slots[i] = Some(entry);
+            }
+            Err(e) => {
+                if let Some(&i) = id_to_slot.get(&e.id()) {
+                    slots[i] = Some(BatchEntry {
+                        endpoint: raw_lines.get(i).cloned().unwrap_or_default(),
+                        valid: true,
+                        report: None,
+                        error: Some(format!("diagnostic task failed: {e}")),
+                    });
+                }
+            }
         }
     }
 
@@ -296,22 +366,27 @@ pub fn format_batch_human(report: &BatchReport) -> String {
     ));
     for entry in &report.endpoints {
         if entry.valid {
-            let (passed, failed) = entry
-                .report
-                .as_ref()
-                .map(|r| {
-                    (
-                        r.get("summary")
-                            .and_then(|s| s.get("passed"))
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                        r.get("summary")
-                            .and_then(|s| s.get("failed"))
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                    )
-                })
-                .unwrap_or((0, 0));
+            // A valid endpoint with no serialized report is a task or
+            // serialization failure (audit F15) — show it as ERROR, never
+            // as a PASS with zero counts.
+            let Some(r) = entry.report.as_ref() else {
+                out.push_str(&format!(
+                    "  {} [ERROR] {}\n",
+                    entry.endpoint,
+                    entry.error.as_deref().unwrap_or("diagnostic task failed")
+                ));
+                continue;
+            };
+            let (passed, failed) = (
+                r.get("summary")
+                    .and_then(|s| s.get("passed"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                r.get("summary")
+                    .and_then(|s| s.get("failed"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+            );
             let status = if failed > 0 { "FAIL" } else { "PASS" };
             out.push_str(&format!(
                 "  {} [{}] {} passed, {} failed\n",
@@ -735,5 +810,132 @@ mod tests {
             _ => panic!("expected batch subcommand"),
         };
         assert_eq!(args.timeout_secs, 30);
+    }
+
+    // ────────────────────────
+    // F5: endpoints file size cap
+    // ────────────────────────
+
+    fn write_temp_file(name: &str, content: &[u8]) -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!("miyo_batch_{}_{}", std::process::id(), name));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// An oversized file is rejected via the metadata check, without being
+    /// read into memory (audit F5). The sparse 1 GiB file makes a full read
+    /// observable: `read_to_string` would try to buffer a gigabyte, while
+    /// the metadata check rejects it immediately.
+    #[test]
+    fn test_parse_endpoints_file_rejects_oversized_without_reading() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("miyo_batch_f5_sparse_{}.txt", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(1 << 30).unwrap();
+        drop(file);
+        let err = parse_endpoints_file(path.to_str().unwrap()).unwrap_err();
+        assert!(
+            err.0.contains("too large"),
+            "oversized file should be rejected as too large, got: {err}"
+        );
+        assert!(
+            err.0.contains("1073741824"),
+            "error should report the file size, got: {err}"
+        );
+        let _ = std::fs::remove_file(&path);
+
+        // A real file just over the cap is rejected the same way.
+        let big = vec![b'#'; (MAX_ENDPOINTS_FILE_BYTES + 1) as usize];
+        let path2 = write_temp_file("f5_over.txt", &big);
+        let err = parse_endpoints_file(path2.to_str().unwrap()).unwrap_err();
+        assert!(err.0.contains("too large"), "got: {err}");
+        let _ = std::fs::remove_file(&path2);
+    }
+
+    #[test]
+    fn test_parse_endpoints_file_accepts_exactly_at_cap() {
+        let mut content = b"https://a.com\n".to_vec();
+        // Pad with a comment line to exactly MAX_ENDPOINTS_FILE_BYTES.
+        content.push(b'#');
+        while content.len() < (MAX_ENDPOINTS_FILE_BYTES as usize) - 1 {
+            content.push(b'x');
+        }
+        content.push(b'\n');
+        assert_eq!(content.len(), MAX_ENDPOINTS_FILE_BYTES as usize);
+        let path = write_temp_file("f5_exact.txt", &content);
+        let out = parse_endpoints_file(path.to_str().unwrap()).expect("exactly 1 MiB must parse");
+        assert_eq!(out, vec!["https://a.com"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_parse_endpoints_file_rejects_directory() {
+        let dir = std::env::temp_dir();
+        let err = parse_endpoints_file(dir.to_str().unwrap()).unwrap_err();
+        assert!(err.0.contains("not a regular file"), "got: {err}");
+    }
+
+    // ────────────────────────
+    // F15: task errors / missing reports are failures, not healthy
+    // ────────────────────────
+
+    fn task_error_entry() -> BatchEntry {
+        BatchEntry {
+            endpoint: "https://c.com".into(),
+            valid: true,
+            report: None,
+            error: Some("diagnostic task failed: task panicked".into()),
+        }
+    }
+
+    #[test]
+    fn test_compute_summary_missing_report_counts_as_failed() {
+        // A valid endpoint with no serialized report (panicking task,
+        // serialization failure) is failed — never healthy (audit F15).
+        let s = compute_summary(&[task_error_entry()]);
+        assert_eq!(s.valid, 1);
+        assert_eq!(s.failed, 1);
+        assert_eq!(s.healthy, 0);
+        assert_eq!(s.exit_code, 1);
+
+        // Mixed with a healthy endpoint: still exit 1.
+        let s = compute_summary(&[healthy_entry(), task_error_entry()]);
+        assert_eq!(s.failed, 1);
+        assert_eq!(s.healthy, 1);
+        assert_eq!(s.exit_code, 1);
+
+        // A present report without a usable summary.failed count is
+        // likewise fail-closed.
+        let no_summary = BatchEntry {
+            endpoint: "https://d.com".into(),
+            valid: true,
+            report: Some(serde_json::json!({ "checks": [] })),
+            error: None,
+        };
+        let s = compute_summary(&[no_summary]);
+        assert_eq!(s.failed, 1);
+        assert_eq!(s.exit_code, 1);
+    }
+
+    #[test]
+    fn test_format_batch_human_missing_report_is_error_not_pass() {
+        let entries = vec![task_error_entry()];
+        let report = BatchReport {
+            schema_version: SCHEMA_VERSION.to_string(),
+            tool_version: "0.1.0".to_string(),
+            runs: 1,
+            endpoints: entries.clone(),
+            summary: compute_summary(&entries),
+        };
+        let human = format_batch_human(&report);
+        assert!(
+            human.contains("https://c.com [ERROR] diagnostic task failed: task panicked"),
+            "missing report must render as ERROR, got: {human}"
+        );
+        assert!(
+            !human.contains("[PASS]"),
+            "must not render PASS, got: {human}"
+        );
     }
 }
