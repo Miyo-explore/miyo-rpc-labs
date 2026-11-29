@@ -105,6 +105,14 @@ fn run_check(args: CheckArgs) -> ExitCode {
         }
     }
 
+    // Validate --timeout-secs before doing any network work: a zero
+    // timeout fails every check with "request timed out after 0ns",
+    // so it is a usage error like the other bounds (audit F9).
+    if args.timeout_secs == 0 {
+        eprintln!("error: --timeout-secs must be greater than 0");
+        return ExitCode::from(2);
+    }
+
     // Validate --expected-network before doing any network work.
     if let Some(net) = &args.expected_network {
         if miyo_rpc::network_passphrase(net).is_none() {
@@ -169,6 +177,14 @@ fn run_check(args: CheckArgs) -> ExitCode {
     // We need a tokio runtime for async HTTP calls.
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
     let timeout = Duration::from_secs(args.timeout_secs);
+    // Runs are clamped to [1, 10]; clamping down from above 10 is
+    // warned about on stderr instead of happening silently (audit F9).
+    if args.runs > 10 {
+        eprintln!(
+            "warning: --runs {} exceeds the maximum of 10; clamped to 10.",
+            args.runs
+        );
+    }
     let runs = std::cmp::min(args.runs.max(1), 10) as usize;
 
     // Build the client config from the CLI flags. Defaults are preserved

@@ -3,7 +3,7 @@
 use super::ledgers::GET_LEDGERS_PAGE_LIMIT;
 use crate::client::RpcClient;
 use crate::diagnostics::helpers::{fail_result, parse_ledger_sequence, parse_u64_field};
-use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
+use crate::diagnostics::types::{CheckResult, CheckStatus, IssueCategory, RpcCheck};
 use crate::error::MiyoError;
 use serde_json::Value;
 
@@ -40,7 +40,9 @@ pub const DEFAULT_MIN_RETENTION: u64 = LEDGERS_PER_DAY;
 /// Verdicts: retained ledgers at or below `--min-retention` (default
 /// [`DEFAULT_MIN_RETENTION`]) report `Warn` — the boundary is inclusive,
 /// consistent with the Warn tier: counted in `ran`, not in `passed`,
-/// exit code unchanged. A response with no usable `oldestLedger` is a
+/// exit code unchanged. **Exception: zero retained ledgers is a `Fail`,
+/// not a `Warn` — an endpoint keeping no history at all is not merely
+/// short on history.** A response with no usable `oldestLedger` is a
 /// `Skip` (the window cannot be computed), not a Fail. An RPC or
 /// transport error, or a malformed response, is a `Fail` like the other
 /// checks. Runs by default — it needs no new input, unlike
@@ -144,12 +146,30 @@ impl RpcCheck for RetentionWindowCheck {
 
             // 3. Verdict: retained ledgers at or below the threshold warn;
             // the boundary is inclusive, consistent with the Warn tier.
+            // Zero retained is a Fail, not a Warn: an endpoint keeping
+            // no history at all is not merely short on history.
             let retained = latest.saturating_sub(oldest);
             let retained_days = (retained as f64 / LEDGERS_PER_DAY as f64 * 100.0).round() / 100.0;
-            let status = if retained <= self.threshold {
+            let status = if retained == 0 {
+                CheckStatus::Fail
+            } else if retained <= self.threshold {
                 CheckStatus::Warn
             } else {
                 CheckStatus::Pass
+            };
+            // A verdict Fail is a client-side judgement on data the
+            // endpoint returned (like the --expected-network mismatch
+            // downgrade), not a provider error shape: it carries no
+            // `error_shape` in `details`, only an `error_message`.
+            let (error, error_message) = if status == CheckStatus::Fail {
+                (
+                    Some(IssueCategory::Other),
+                    Some(format!(
+                        "endpoint retains no history: retained 0 ledgers (oldestLedger {oldest} == latestLedger {latest})"
+                    )),
+                )
+            } else {
+                (None, None)
             };
 
             let duration_ms = info.duration.as_millis() as u64;
@@ -195,8 +215,8 @@ impl RpcCheck for RetentionWindowCheck {
                 http_status: Some(info.status),
                 endpoint: endpoint.clone(),
                 details: Some(details),
-                error: None,
-                error_message: None,
+                error,
+                error_message,
                 evidence: Some(format!(
                     "Checked retention window: getLatestLedger (latest {sequence}), getLedgers starting at {sequence} (oldestLedger {oldest}, latestLedger {latest}): {retained} ledgers retained (~{retained_days} days); threshold {} ledgers.",
                     self.threshold

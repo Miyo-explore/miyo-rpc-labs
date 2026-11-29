@@ -10,7 +10,11 @@ against a known Stellar network passphrase (`testnet`, `mainnet`, or
 cannot be validated with this flag. If the
 endpoint reports a different network, the `getNetwork` check is downgraded to
 `Failed` with `IssueCategory::Other`, and `summary.passed`/`failed`/`ran` are
-recomputed so they stay consistent:
+recomputed so they stay consistent. A `getNetwork` answer with no
+`passphrase` field at all is a `Fail` in its own right (the field is
+required), and a passing `getNetwork` result that reaches validation
+without one is likewise downgraded to `Fail` — the gate never passes
+silently on a missing passphrase:
 
 ```text
 miyo-rpc check --url <RPC_URL> --expected-network testnet
@@ -28,7 +32,7 @@ By default the tool runs every check exactly once (`--runs 1`). Use
 
 - **Default**: 1 run (single pass, no latency aggregation).
 - **Maximum**: 10 runs. Values below 1 are raised to 1; values above 10 are
-  clamped to 10. This clamping happens in the CLI layer, so the report always
+  clamped to 10, with a warning printed on stderr. This clamping happens in the CLI layer, so the report always
   reflects the *effective* run count actually executed.
 - **Aggregation**: across runs, the worst status wins using the precedence
   `Fail > Skip > Pass`. A single `Fail` in any run is never hidden by a `Skip`

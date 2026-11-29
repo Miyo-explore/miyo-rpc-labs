@@ -59,21 +59,27 @@ fn all_checks_with_retention(threshold: u64) -> Vec<Box<dyn RpcCheck + Send + Sy
             method_name: "getHealth",
             description: "Node health status and ledger window bounds.",
             primary_field: Some("status"),
+            required_field: None,
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getNetwork",
             description: "Network passphrase and protocol version.",
             primary_field: Some("passphrase"),
+            // `passphrase` is required: without it the check cannot
+            // prove the endpoint's network identity (audit F4).
+            required_field: Some("passphrase"),
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getLatestLedger",
             description: "Latest known ledger sequence, hash, and close time.",
             primary_field: Some("sequence"),
+            required_field: None,
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getVersionInfo",
             description: "RPC server version and Captive Core version.",
             primary_field: Some("version"),
+            required_field: None,
         }),
         Box::new(GetEventsCheck),
         Box::new(GetLedgerEntriesCheck),

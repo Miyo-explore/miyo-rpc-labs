@@ -18,12 +18,12 @@ method check in isolation (the HTTP connectivity check always runs regardless).
 | `getEvents`        | `getEvents`       | Contract events in the latest ledger (one page of 10, no filters).|
 | `getLedgerEntries` | `getLedgerEntries`| Ledger entries for a fixed probe key (one synthetic Account key).  |
 | `getLedgers`       | `getLedgers`      | Ledger headers from the latest ledger (one page of 2).             |
-| `retentionWindow`  | `getLedgers`      | Retained-ledger window (latest minus oldest ledger); Warns at/below `--min-retention` (default 17280). |
+| `retentionWindow`  | `getLedgers`      | Retained-ledger window (latest minus oldest ledger); Warns at/below `--min-retention` (default 17280); zero retained ledgers Fail. |
 | `getTransactions`  | `getTransactions` | Transactions in the latest ledger (one page of 2).                 |
 | `getFeeStats`      | `getFeeStats`     | Fee statistics for recent ledgers (inclusion fee percentiles).     |
 | `getTransaction`   | `getTransaction`  | Single transaction by hash (first transaction in the latest ledger).|
 | `simulateTransaction` | `simulateTransaction` | Simulates a real InvokeHostFunction transaction (Testnet probe, replayed; Skips on other networks). |
-| `contractTtl` | `getLedgerEntries` | Remaining ledgers until a contract's instance and code entries expire. Only runs with `--contract <C...>`; Warns at/below `--ttl-threshold` (default 17280). |
+| `contractTtl` | `getLedgerEntries` | Remaining ledgers until a contract's instance and code entries expire. Only runs with `--contract <C...>`; Warns at/below `--ttl-threshold` (default 17280); zero remaining ledgers Fail (already expired). |
 
 ### Status semantics
 
@@ -46,12 +46,15 @@ method check in isolation (the HTTP connectivity check always runs regardless).
   never changes the exit code — only `Fail` exits `1`. `contractTtl`
   reports `Warn` instead of `Pass` when the smallest remaining value
   (instance or code) is at or below `--ttl-threshold` (default 17280
-  ledgers, ≈ 1 day); the boundary is inclusive. `retentionWindow`
+  ledgers, ≈ 1 day); the boundary is inclusive. **Zero remaining
+  ledgers is a `Fail`, not a `Warn`: the entry is already expired
+  (`liveUntilLedgerSeq` below the latest ledger).** `retentionWindow`
   reports `Warn` instead of `Pass` when the retained ledgers
   (`latestLedger` minus `oldestLedger`) are at or below
   `--min-retention` (default 17280 ledgers, ≈ 1 day); the boundary is
-  inclusive. A response with no usable `oldestLedger` is a `Skip` — the
-  window cannot be computed — not a Fail.
+  inclusive. **Zero retained ledgers is a `Fail`, not a `Warn`: the
+  endpoint keeps no history at all.** A response with no usable
+  `oldestLedger` is a `Skip` — the window cannot be computed — not a Fail.
 - **Skip** — the check was not attempted (for example, because `--method`
   selected a different check). `contractTtl` Skips when it was explicitly
   requested (`--method contractTtl`) but no `--contract` was given; with
@@ -96,7 +99,16 @@ mapping is table-driven on the error code (`classify_error_shape` in
 
 One exception: the `--expected-network` mismatch downgrades a passing
 `getNetwork` check to `Fail` without an `error_shape` — that is a
-client-side validation failure, not a provider error shape.
+client-side validation failure, not a provider error shape. The same
+applies to the two verdict Fails: an already-expired contract
+(`contractTtl`, zero remaining ledgers) and zero retained ledgers
+(`retentionWindow`) Fail on data the endpoint returned, so they carry
+an `error_message` naming the condition but no `error_shape`. A
+`getNetwork` answer without a `passphrase` field is a `Fail` with
+`error_shape` `missing_field` (the field is required), and a passing
+`getNetwork` result that somehow reaches `--expected-network`
+validation without a `passphrase` is likewise a `Fail` without an
+`error_shape`.
 
 ### Limitations
 
@@ -150,7 +162,10 @@ client-side validation failure, not a provider error shape.
   key is a `ContractCode` `LedgerKey` for the Wasm hash parsed out of the
   instance entry's executable. A missing instance entry is a Fail (the
   contract is archived, expired, or never deployed), and so is a missing
-  code entry for a Wasm contract. A Stellar Asset Contract (or an
+  code entry for a Wasm contract. A present entry whose
+  `liveUntilLedgerSeq` is below the latest ledger (zero remaining
+  ledgers) is also a Fail — the contract is already expired, not merely
+  close to expiry. A Stellar Asset Contract (or an
   external reference) has no Wasm and therefore no code entry by design:
   the check then reports `code_remaining_ledgers` as `null` and judges by
   the instance entry alone. `details` carry `instance_remaining_ledgers`,
