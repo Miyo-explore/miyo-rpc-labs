@@ -53,6 +53,14 @@ pub enum MiyoError {
     #[error("unsupported or unexpected response from method '{0}': {1}")]
     UnsupportedMethod(String, String),
 
+    /// A `simulateTransaction` result-level `error`: the method answered,
+    /// but the probe invocation itself failed to simulate (e.g. the
+    /// probe's on-chain state moved on). Distinct from
+    /// [`MiyoError::UnsupportedMethod`]: the method is supported, the
+    /// invocation is not simulatable.
+    #[error("simulation failed: {0}")]
+    SimulationFailed(String),
+
     /// The operation timed out.
     #[error("request timed out after {0:?}")]
     Timeout(std::time::Duration),
@@ -85,6 +93,7 @@ impl MiyoError {
             }
             MiyoError::JsonRpcError { .. } => ErrorCategory::JsonRpcError,
             MiyoError::UnsupportedMethod(_, _) => ErrorCategory::UnsupportedMethod,
+            MiyoError::SimulationFailed(_) => ErrorCategory::SimulationError,
             MiyoError::MissingField(_) => ErrorCategory::MalformedResponse,
             MiyoError::InvalidUrl(_) => ErrorCategory::Configuration,
             MiyoError::Other(_) => ErrorCategory::Unknown,
@@ -133,6 +142,7 @@ pub fn classify_error_shape(err: &MiyoError) -> &'static str {
         MiyoError::InvalidJson { .. } => "non_json_response",
         MiyoError::MalformedStructure(_) => "malformed_response",
         MiyoError::UnsupportedMethod(_, _) => "unsupported_method",
+        MiyoError::SimulationFailed(_) => "simulation_error",
         MiyoError::MissingField(_) => "missing_field",
         MiyoError::Network(_) => "transport_error",
         MiyoError::Timeout(_) => "timeout",
@@ -181,6 +191,9 @@ pub enum ErrorCategory {
     MalformedResponse,
     /// A well-formed JSON-RPC -32601 error: method not found / unsupported.
     UnsupportedMethod,
+    /// A `simulateTransaction` result-level error: the method answered but
+    /// the invocation failed to simulate.
+    SimulationError,
     /// Any other JSON-RPC error (-32600, -32602, -32603, or server-specific codes).
     JsonRpcError,
     /// The URL or configuration was invalid.
@@ -333,6 +346,16 @@ mod tests {
 
     #[test]
     fn test_error_shape_other_variants() {
+        assert_eq!(
+            classify_error_shape(&MiyoError::SimulationFailed(
+                "HostError: Error(Contract, #37)".to_string()
+            )),
+            "simulation_error"
+        );
+        assert_eq!(
+            MiyoError::SimulationFailed("HostError: Error(Contract, #37)".to_string()).category(),
+            ErrorCategory::SimulationError
+        );
         assert_eq!(
             classify_error_shape(&MiyoError::InvalidJson {
                 raw: "<10-byte body not shown>".to_string()
