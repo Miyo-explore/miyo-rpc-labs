@@ -1,0 +1,587 @@
+//! Report orchestration: running the checks, aggregating multi-run
+//! results, ledger-health analysis, network-identity enforcement, and
+//! `--compare` logic.
+
+use crate::client::{RpcClient, RpcClientConfig};
+use crate::diagnostics::checks::{
+    all_checks_with_options, http_connectivity_check, ArbitraryMethodCheck, TtlCheckConfig,
+};
+use crate::diagnostics::helpers::fail_result;
+use crate::diagnostics::types::{
+    worst_status, CheckResult, CheckStatus, DiagnosticReport, IssueCategory, ReportSummary,
+    RpcCheck,
+};
+use crate::output::sanitize_url;
+use serde_json::Value;
+use std::time::Duration;
+
+impl DiagnosticReport {
+    /// Run all diagnostic checks against the endpoint and return a full report.
+    pub async fn run_all(
+        url: &str,
+        timeout: Duration,
+        method_filter: Option<&str>,
+        runs: usize,
+    ) -> Self {
+        Self::run_all_with_config(url, RpcClientConfig::new(timeout), method_filter, runs).await
+    }
+
+    /// Run all diagnostic checks with an explicit [`RpcClientConfig`].
+    ///
+    /// Same as [`run_all`](Self::run_all) but honors the config's
+    /// `user_agent` and `max_response_bytes` overrides (used by the
+    /// `--user-agent` / `--max-response-bytes` CLI flags).
+    pub async fn run_all_with_config(
+        url: &str,
+        config: RpcClientConfig,
+        method_filter: Option<&str>,
+        runs: usize,
+    ) -> Self {
+        Self::run_all_with_config_and_contract(url, config, method_filter, runs, None, None).await
+    }
+
+    /// Run all diagnostic checks with an explicit [`RpcClientConfig`],
+    /// an optional TTL check configuration, and an optional
+    /// `retentionWindow` threshold override.
+    ///
+    /// Same as [`run_all_with_config`](Self::run_all_with_config), but
+    /// when `ttl` is `Some` the `contractTtl` check runs against that
+    /// contract (see [`all_checks_with_options`]), and when
+    /// `retention_threshold` is `Some` it overrides
+    /// `DEFAULT_MIN_RETENTION` for the `retentionWindow` check.
+    pub async fn run_all_with_config_and_contract(
+        url: &str,
+        config: RpcClientConfig,
+        method_filter: Option<&str>,
+        runs: usize,
+        ttl: Option<TtlCheckConfig>,
+        retention_threshold: Option<u64>,
+    ) -> Self {
+        let endpoint = sanitize_url(url);
+        let timeout = config.timeout;
+        let user_agent = config.user_agent.clone();
+        let follow_redirects = config.follow_redirects;
+        let client = match RpcClient::new(url, config) {
+            Ok(c) => c,
+            Err(e) => {
+                // Can't even build a client — every check fails.
+                let timestamp = chrono::Utc::now().to_rfc3339();
+
+                let mut checks: Vec<CheckResult> =
+                    all_checks_with_options(ttl, method_filter, retention_threshold)
+                        .iter()
+                        .map(|c| {
+                            fail_result(
+                                c.name(),
+                                &endpoint,
+                                timestamp.clone(),
+                                &e,
+                                format!("Build RpcClient for {endpoint}."),
+                            )
+                        })
+                        .collect();
+
+                // Also add HTTP connectivity as a check.
+                checks.insert(
+                    0,
+                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await,
+                );
+
+                // Client initialization failed — no retry loop was executed.
+                // Report completed runs as 1 (the single connectivity attempt).
+                let summary = summarize(&checks, 1);
+                return Self {
+                    tool_version: crate::VERSION.to_string(),
+                    endpoint,
+                    runs: 1,
+                    checks,
+                    summary,
+                };
+            }
+        };
+
+        // Run diagnostics `runs` times, collecting raw results for aggregation.
+        let mut per_run: Vec<Vec<CheckResult>> = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let mut run_results: Vec<CheckResult> =
+                vec![http_connectivity_check(url, timeout, &user_agent, follow_redirects).await];
+
+            let checks = all_checks_with_options(ttl, method_filter, retention_threshold);
+            for check in &checks {
+                if let Some(m) = method_filter {
+                    if m != check.name() {
+                        run_results.push(CheckResult {
+                            name: check.name().to_string(),
+                            status: CheckStatus::Skip,
+                            timestamp: chrono::Utc::now().to_rfc3339(),
+                            duration_ms: None,
+                            http_status: None,
+                            endpoint: endpoint.clone(),
+                            details: None,
+                            error: None,
+                            error_message: None,
+                            evidence: Some(
+                                "Skipped: --method filter does not match this check.".to_string(),
+                            ),
+                        });
+                        continue;
+                    }
+                }
+                run_results.push(check.run(&client).await);
+            }
+            per_run.push(run_results);
+        }
+
+        // Aggregate across runs (worst status wins, durations averaged).
+        let mut checks = aggregate(&per_run);
+        analyze_ledger_health(&per_run, &mut checks);
+        let summary = summarize(&checks, runs);
+        Self {
+            tool_version: crate::VERSION.to_string(),
+            endpoint,
+            runs,
+            checks,
+            summary,
+        }
+    }
+
+    /// Run a single arbitrary JSON-RPC method probe (plus the raw HTTP
+    /// connectivity check) against the endpoint, `runs` times.
+    ///
+    /// Used when `--method` names a method that is not one of the built-in
+    /// checks. The method is called with the caller-supplied `params`. There is
+    /// no `getLatestLedger` check here, so ledger-health analysis is a no-op.
+    pub async fn run_arbitrary_probe(
+        url: &str,
+        timeout: Duration,
+        method: &str,
+        params: Option<Value>,
+        runs: usize,
+    ) -> Self {
+        Self::run_arbitrary_probe_with_config(
+            url,
+            RpcClientConfig::new(timeout),
+            method,
+            params,
+            runs,
+        )
+        .await
+    }
+
+    /// Run a single arbitrary-method probe with an explicit
+    /// [`RpcClientConfig`].
+    ///
+    /// Same as [`run_arbitrary_probe`](Self::run_arbitrary_probe) but honors
+    /// the config's `user_agent` and `max_response_bytes` overrides.
+    pub async fn run_arbitrary_probe_with_config(
+        url: &str,
+        config: RpcClientConfig,
+        method: &str,
+        params: Option<Value>,
+        runs: usize,
+    ) -> Self {
+        // Guard against a false "success" on an empty report: a probe must run
+        // at least once. The CLI already clamps to [1, 10]; this keeps the
+        // library API safe for any caller.
+        let runs = runs.max(1);
+        let endpoint = sanitize_url(url);
+        let timeout = config.timeout;
+        let user_agent = config.user_agent.clone();
+        let follow_redirects = config.follow_redirects;
+        let client = match RpcClient::new(url, config) {
+            Ok(c) => c,
+            Err(e) => {
+                let timestamp = chrono::Utc::now().to_rfc3339();
+                let mut checks: Vec<CheckResult> = vec![
+                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await,
+                ];
+                checks.push(fail_result(
+                    method,
+                    &endpoint,
+                    timestamp,
+                    &e,
+                    format!("Build RpcClient for {endpoint}."),
+                ));
+                let summary = summarize(&checks, 1);
+                return Self {
+                    tool_version: crate::VERSION.to_string(),
+                    endpoint,
+                    runs: 1,
+                    checks,
+                    summary,
+                };
+            }
+        };
+
+        let mut per_run: Vec<Vec<CheckResult>> = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let mut run_results =
+                vec![http_connectivity_check(url, timeout, &user_agent, follow_redirects).await];
+            let probe = ArbitraryMethodCheck {
+                method_name: method.to_string(),
+                params: params.clone(),
+            };
+            run_results.push(probe.run(&client).await);
+            per_run.push(run_results);
+        }
+
+        let checks = aggregate(&per_run);
+        let summary = summarize(&checks, runs);
+        Self {
+            tool_version: crate::VERSION.to_string(),
+            endpoint,
+            runs,
+            checks,
+            summary,
+        }
+    }
+
+    /// Apply `--expected-network` validation after a report has been generated.
+    ///
+    /// If `expected` is a known network name, the `getNetwork` check's
+    /// passphrase detail is compared against the known passphrase. A mismatch
+    /// downgrades the check to `Fail` and the summary is recomputed so
+    /// `passed`/`failed`/`ran` stay consistent. Checks that already failed or
+    /// are skipped are left unchanged; an unknown network name is a no-op
+    /// (the CLI rejects unknown names before reaching this point).
+    pub fn enforce_expected_network(&mut self, expected: Option<&str>) {
+        if let Some(name) = expected {
+            enforce_network_identity(&mut self.checks, name);
+            self.summary = summarize(&self.checks, self.runs);
+        }
+    }
+
+    /// Compare this report's network identity and ledger state against a
+    /// second endpoint's report.
+    ///
+    /// Divergences are appended to the relevant check's `evidence` field and
+    /// do **not** change the check status or the exit-code contract — the
+    /// comparison is informational, intended to flag misconfigured or
+    /// divergent providers. Call this after `enforce_expected_network` so
+    /// passport validation applies to the primary report first.
+    pub fn compare_with(&mut self, other: &DiagnosticReport) {
+        compare_network_identity(&mut self.checks, &other.checks, &other.endpoint);
+        compare_ledger_state(&mut self.checks, &other.checks, &other.endpoint);
+    }
+}
+
+pub(crate) fn summarize(checks: &[CheckResult], runs: usize) -> ReportSummary {
+    let mut s = ReportSummary {
+        ran: 0,
+        passed: 0,
+        failed: 0,
+        warned: 0,
+        skipped: 0,
+        total_runs: runs as u32,
+    };
+    for c in checks {
+        match c.status {
+            CheckStatus::Pass => {
+                s.ran += 1;
+                s.passed += 1;
+            }
+            CheckStatus::Fail => {
+                s.ran += 1;
+                s.failed += 1;
+            }
+            CheckStatus::Warn => {
+                s.ran += 1;
+                s.warned += 1;
+            }
+            CheckStatus::Skip => s.skipped += 1,
+        }
+    }
+    s
+}
+
+/// Aggregate results from multiple runs into a single summary per check.
+///
+/// The status of each check is the "worst" across all runs (Fail > Warn > Skip > Pass),
+/// and `duration_ms` becomes the average. When more than one run was performed,
+/// latency statistics (min/max/avg) and `run_count` are added to `details`.
+pub(crate) fn aggregate(per_run: &[Vec<CheckResult>]) -> Vec<CheckResult> {
+    if per_run.is_empty() || per_run[0].is_empty() {
+        return Vec::new();
+    }
+
+    let check_names: Vec<&str> = per_run[0].iter().map(|c| c.name.as_str()).collect();
+    let mut aggregated = Vec::with_capacity(check_names.len());
+
+    for name in &check_names {
+        let hits: Vec<&CheckResult> = per_run
+            .iter()
+            .filter_map(|run| run.iter().find(|c| c.name == *name))
+            .collect();
+        let first = *hits.first().expect("each run has the same check names");
+
+        // Worst status wins (Fail > Warn > Skip > Pass).
+        let statuses: Vec<CheckStatus> = hits.iter().map(|c| c.status).collect();
+        let status = worst_status(&statuses);
+
+        let durations: Vec<u64> = hits.iter().filter_map(|c| c.duration_ms).collect();
+        let avg_ms = if durations.is_empty() {
+            None
+        } else {
+            Some(durations.iter().sum::<u64>() / durations.len() as u64)
+        };
+
+        let mut result = CheckResult::clone(first);
+        result.status = status;
+        result.duration_ms = avg_ms;
+
+        if per_run.len() > 1 && !durations.is_empty() {
+            let mut details = result.details.clone().unwrap_or_default();
+            details.insert("run_count".to_string(), Value::from(per_run.len()));
+            details.insert(
+                "latency_min_ms".to_string(),
+                Value::from(durations.iter().copied().min().unwrap()),
+            );
+            details.insert(
+                "latency_max_ms".to_string(),
+                Value::from(durations.iter().copied().max().unwrap()),
+            );
+            details.insert(
+                "latency_avg_ms".to_string(),
+                Value::from(avg_ms.expect("avg_ms computed when durations are non-empty") as f64),
+            );
+            result.details = Some(details);
+        }
+
+        aggregated.push(result);
+    }
+
+    aggregated
+}
+
+/// Validate the `getNetwork` check's passport against an expected network.
+///
+/// Looks up the passphrase for `expected_name`, then compares it to the
+/// `passphrase` value in the `getNetwork` check result's `details`. On
+/// mismatch, the check is downgraded to `Fail` with `IssueCategory::Other` and
+/// a descriptive `error_message`/`evidence`. Already-failing checks and
+/// skipped checks are left untouched (a skipped `getNetwork` cannot be
+/// validated).
+pub(crate) fn enforce_network_identity(checks: &mut [CheckResult], expected_name: &str) {
+    let passphrase = match crate::network::network_passphrase(expected_name) {
+        Some(p) => p,
+        None => return,
+    };
+    if let Some(net) = checks.iter_mut().find(|c| c.name == "getNetwork") {
+        if net.status == CheckStatus::Fail {
+            return;
+        }
+        let actual = net
+            .details
+            .as_ref()
+            .and_then(|d| d.get("passphrase"))
+            .and_then(Value::as_str);
+        if let Some(actual) = actual {
+            if actual != passphrase {
+                net.status = CheckStatus::Fail;
+                net.error = Some(IssueCategory::Other);
+                net.error_message = Some(format!(
+                    "network passphrase mismatch: expected {passphrase:?}, got {actual:?}"
+                ));
+                net.evidence = Some(format!(
+                    "Validate getNetwork passphrase against --expected-network {expected_name:?}."
+                ));
+            }
+        }
+    }
+}
+
+/// Append a ledger-health analysis to the `getLatestLedger` check's evidence.
+///
+/// Compares the ledger `sequence` and `id` (hash) across runs. Because checks
+/// execute back-to-back with no delay, a repeated sequence is **not** treated
+/// as proof of staleness — we surface "possibly stale" evidence rather than a
+/// hard `Fail` — so a verdict is only ever attached to evidence the data can
+/// substantiate. A strictly increasing sequence is healthy progress; an
+/// identical sequence *and* identical hash across consecutive runs is
+/// "possibly stale"; an identical sequence with a changing hash is a ledger
+/// inconsistency. If there is no successful `getLatestLedger` run this is a
+/// no-op (the check is already `Fail`).
+///
+/// When at least two runs were performed and the ledger is stagnant or
+/// inconsistent, the aggregated `getLatestLedger` check is downgraded from
+/// `Pass` to [`CheckStatus::Warn`] so a frozen endpoint no longer looks
+/// healthy in CI. The downgrade only applies to a check that aggregated to
+/// `Pass` (a `Fail` from any run stays `Fail`; a `Skip` stays `Skip`), and
+/// a single run stays inconclusive (no false Warn). Warn does not change
+/// the exit code — only `Fail` exits `1`.
+pub(crate) fn analyze_ledger_health(per_run: &[Vec<CheckResult>], checks: &mut [CheckResult]) {
+    let ledger = match checks.iter_mut().find(|c| c.name == "getLatestLedger") {
+        Some(c) => c,
+        None => return,
+    };
+
+    // Collect sequence + hash from every run that produced a result.
+    // Stellar RPC serializes the sequence as a JSON string in some
+    // responses and as a number in others — live endpoints return a
+    // number — so accept both, normalizing to a string for comparison.
+    // (Reading only the string form silently dropped every live run,
+    // which made this analysis a no-op on real endpoints.)
+    let mut seqs: Vec<String> = Vec::new();
+    let mut hashes: Vec<String> = Vec::new();
+    for run in per_run {
+        if let Some(lr) = run.iter().find(|c| c.name == "getLatestLedger") {
+            if let Some(details) = &lr.details {
+                let seq = match details.get("sequence") {
+                    Some(Value::String(s)) => s.parse::<u64>().ok(),
+                    Some(Value::Number(n)) => n.as_u64(),
+                    _ => None,
+                };
+                if let Some(seq) = seq {
+                    seqs.push(seq.to_string());
+                }
+                if let Some(h) = details.get("id").and_then(|v| v.as_str()) {
+                    hashes.push(h.to_string());
+                }
+            }
+        }
+    }
+
+    // No successful getLatestLedger runs — already Failed by the aggregator.
+    if seqs.is_empty() {
+        return;
+    }
+
+    let existing = ledger.evidence.take().unwrap_or_default();
+    // Whether the aggregated check is downgraded Pass -> Warn: only for a
+    // stagnant or inconsistent ledger seen across at least two runs.
+    // A single run is inconclusive; an advancing ledger is healthy.
+    let (verdict, downgrade_to_warn) = if seqs.len() == 1 {
+        let hash = hashes.first().and_then(|h| h.get(..8)).unwrap_or("?");
+        (
+            format!(
+                " Ledger sequence {}, hash {}: self-run freshness inconclusive — use --runs > 1.",
+                seqs[0], hash
+            ),
+            false,
+        )
+    } else {
+        let unique_seqs: std::collections::HashSet<&str> =
+            seqs.iter().map(String::as_str).collect();
+        let unique_hashes: std::collections::HashSet<&str> =
+            hashes.iter().map(String::as_str).collect();
+        if unique_seqs.len() > 1 {
+            (
+                format!(
+                    " Ledger advanced from {} to {} across {} runs — healthy.",
+                    seqs.first().unwrap(),
+                    seqs.last().unwrap(),
+                    seqs.len()
+                ),
+                false,
+            )
+        } else if unique_hashes.len() <= 1 {
+            // Same sequence across runs, and every observed hash agrees
+            // (or no hash was observed at all — the hash comparison is
+            // unavailable, not a contradiction): possibly stale.
+            let hash = hashes.first().and_then(|h| h.get(..8)).unwrap_or("?");
+            (
+                format!(
+                    " Ledger sequence {} (hash {}:) unchanged across {} consecutive runs — possibly stale endpoint.",
+                    seqs[0], hash, seqs.len()
+                ),
+                true,
+            )
+        } else {
+            (
+                format!(
+                    " Ledger sequence {} stable but hash changed across {} runs — possible ledger inconsistency.",
+                    seqs[0], seqs.len()
+                ),
+                true,
+            )
+        }
+    };
+    if downgrade_to_warn && ledger.status == CheckStatus::Pass {
+        ledger.status = CheckStatus::Warn;
+    }
+    ledger.evidence = Some(format!("{}{}", existing, verdict));
+}
+
+/// Append network-identity (passport) divergence evidence to the `getNetwork`
+/// check when the two endpoints report different passphrases.
+pub(crate) fn compare_network_identity(
+    checks: &mut [CheckResult],
+    other: &[CheckResult],
+    other_endpoint: &str,
+) {
+    // Extract passports via immutable borrows first so we can safely take a
+    // mutable borrow afterwards to write evidence (avoids E0502).
+    // The field is `passphrase` (see `all_checks`).
+    let primary_pp = checks
+        .iter()
+        .find(|c| c.name == "getNetwork" && c.status == CheckStatus::Pass)
+        .and_then(|c| c.details.as_ref())
+        .and_then(|d| d.get("passphrase"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let other_pp = other
+        .iter()
+        .find(|c| c.name == "getNetwork" && c.status == CheckStatus::Pass)
+        .and_then(|c| c.details.as_ref())
+        .and_then(|d| d.get("passphrase"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    if let (Some(p), Some(o)) = (primary_pp, other_pp) {
+        if p != o {
+            if let Some(c) = checks.iter_mut().find(|c| c.name == "getNetwork") {
+                let ev = c.evidence.take().unwrap_or_default();
+                c.evidence = Some(format!(
+                    "{ev} Network divergence vs {other_endpoint}: passport '{p}' != '{o}'."
+                ));
+            }
+        }
+    }
+}
+
+/// Append ledger-state divergence evidence to the `getLatestLedger` check when
+/// the two endpoints report a different ledger sequence or hash.
+pub(crate) fn compare_ledger_state(
+    checks: &mut [CheckResult],
+    other: &[CheckResult],
+    other_endpoint: &str,
+) {
+    let primary = checks
+        .iter()
+        .find(|c| c.name == "getLatestLedger" && c.status == CheckStatus::Pass)
+        .and_then(|c| c.details.as_ref());
+    let other_ledger = other
+        .iter()
+        .find(|c| c.name == "getLatestLedger" && c.status == CheckStatus::Pass)
+        .and_then(|c| c.details.as_ref());
+
+    if let (Some(p), Some(o)) = (primary, other_ledger) {
+        // Sequence is a JSON string in some responses and a number in
+        // others (live endpoints return a number); accept both, as in
+        // `analyze_ledger_health`.
+        let seq_of = |d: &serde_json::Map<String, Value>| -> Option<String> {
+            match d.get("sequence") {
+                Some(Value::String(s)) => s.parse::<u64>().ok().map(|n| n.to_string()),
+                Some(Value::Number(n)) => n.as_u64().map(|n| n.to_string()),
+                _ => None,
+            }
+        };
+        let p_seq = seq_of(p);
+        let o_seq = seq_of(o);
+        let p_hash = p.get("id").and_then(|v| v.as_str()).map(String::from);
+        let o_hash = o.get("id").and_then(|v| v.as_str()).map(String::from);
+
+        if let (Some(p_seq), Some(o_seq)) = (p_seq, o_seq) {
+            if p_seq != o_seq || p_hash != o_hash {
+                if let Some(c) = checks.iter_mut().find(|c| c.name == "getLatestLedger") {
+                    let ev = c.evidence.take().unwrap_or_default();
+                    c.evidence = Some(format!(
+                        "{ev} Ledger divergence vs {other_endpoint}: sequence {p_seq} (hash {}) != {o_seq} (hash {}).",
+                        p_hash.unwrap_or_else(|| "?".to_string()),
+                        o_hash.unwrap_or_else(|| "?".to_string())
+                    ));
+                }
+            }
+        }
+    }
+}
