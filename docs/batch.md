@@ -10,10 +10,24 @@ automation.
 
 - **File format** — one URL per line; blank lines and `#` comments are skipped;
   duplicate URLs are de-duplicated (first occurrence wins). At most 1000
-  endpoints are read (constant `MAX_ENDPOINTS`).
+  endpoints are read (constant `MAX_ENDPOINTS`). The file itself is capped
+  at 1 MiB (constant `MAX_ENDPOINTS_FILE_BYTES`): a larger file is rejected
+  with an error and exit code 2 before any content is read.
 - **Concurrency** — up to `--concurrency` endpoints (default 8, clamped to
   `[1, 32]`) are diagnosed in parallel via a bounded `tokio::task::JoinSet`
   with a counting semaphore.
+- **Method** — `--method <METHOD>` (e.g. `getHealth`) runs only that check
+  per endpoint, exactly as `check --method`: the HTTP connectivity check
+  always runs and every other check is skipped. See [Usage](usage.md) for
+  the full `--method` semantics.
+- **Runs** — `--runs <N>` (default 1) repeats all checks N times per
+  endpoint and aggregates across runs, exactly as `check --runs`. Values
+  above 10 are clamped to 10 with a warning on stderr.
+- **Expected network** — `--expected-network <NETWORK>` (`testnet`,
+  `mainnet`, or `futurenet`) validates each endpoint's `getNetwork`
+  passphrase against the named network, exactly as `check
+  --expected-network`: a mismatch — or a `getNetwork` answer without a
+  `passphrase` field — is reported as FAIL for that endpoint.
 - **Exit codes**
   | Code | Meaning |
   |------|---------|
@@ -23,16 +37,21 @@ automation.
 - **Reporting invalid input** — invalid lines are kept in the output with
   `valid: false` and an `error` reason; they are never silently dropped. Exit
   code 2 distinguishes input failure from diagnostic failures (exit code 1).
+  An endpoint whose diagnostic task itself fails (panic, cancellation) is
+  likewise never dropped: it stays in the output as a `valid` entry with no
+  `report` and an `error` reason, counts as failed, and renders `[ERROR]`
+  in human output — a missing report is a failure, never a pass.
 - **Output formats** — `--output human` (default) prints a compact
   per-endpoint block (`<endpoint> [PASS|FAIL] <n> passed, <m> failed`,
-  `[INVALID] <reason>` for bad lines) followed by an aggregate `Summary:`
-  line. `--output json` emits the aggregate JSON document below. Both
+  `[INVALID] <reason>` for bad lines, `[ERROR] <reason>` for a failed
+  diagnostic task) followed by an aggregate `Summary:` line. `--output json` emits the aggregate JSON document below. Both
   formats sanitize URLs identically (credentials are `REDACTED`).
 - **Timeout** — `--timeout-secs` (default 15, same as `check`) is a
   per-request timeout applied to every endpoint in the batch: each HTTP
   request (the connectivity probe and every method check) gets its own
   budget, so one slow endpoint fails its own checks with a timeout instead
-  of stalling the whole batch.
+  of stalling the whole batch. A value of 0 is rejected with exit code 2
+  (a zero timeout would fail every check).
 
 **Human output** (`--output human`):
 
