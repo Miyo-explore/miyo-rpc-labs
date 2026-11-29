@@ -91,7 +91,7 @@ benchmarking) are documented in the README "Limitations" section.
 
 ## 4. Current State and Gap Analysis
 
-### What exists today (verified in `main` @ ce07fce — PR #55 merged; latest release `v0.6.1`)
+### What exists today (verified in `main` @ 906df1e — PR #65 merged; latest release `v0.7.0`)
 
 | Capability | Status | Evidence |
 |------------|--------|----------|
