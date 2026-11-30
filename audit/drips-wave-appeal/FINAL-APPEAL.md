@@ -31,14 +31,22 @@ issues existed).
 | Open pull requests | 0 | GitHub API, 30 Nov 2026 |
 | Contributors | 1 (`naninu123`); 0 external contributors | GitHub API, 30 Nov 2026 |
 
-The appeal file itself is added by its own PR; after that PR merges, HEAD
-advances by one docs-only merge commit. No code, test, or release changes
-after `5f679f2`, so every number in this package stays valid.
+The appeal file itself was added by PR #82 (merge commit
+`d4fd0e0`, 30 November 2026). That merge is docs-only — one file, no
+code, test, or release change — so every technical number in this
+package stays valid. Two counts are explicitly scoped to the packaging
+base `5f679f2` and move by the appeal PR itself: commits since rejection
+(96 at the base, 98 after PR #82, which adds its branch commit plus its
+merge commit) and merged PRs since rejection (44 at the base, 45 after
+PR #82; 54 merged PRs in total repo history at the base, 55 after
+PR #82).
 
 ## 2. What changed since the rejection (12 Nov → 30 Nov 2026)
 
 In the 18 days since rejection the repository shipped **96 commits** and
-**44 merged pull requests** (54 merged PRs in total repo history), against
+**44 merged pull requests** (54 merged PRs in total repo history) —
+counts at the packaging base `5f679f2`; PR #82 itself adds 2 commits and
+1 merged PR, see §1 — against
 a pre-rejection baseline of 41 commits, 10 merged PRs, and 1 release
 (v0.1.0). Eight releases followed the rejection: v0.2.0 → v0.7.0.
 
