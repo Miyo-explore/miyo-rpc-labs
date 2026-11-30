@@ -195,6 +195,7 @@ jobs:
 ## Used by
 
 - [4evergent](https://github.com/naninu123/4evergent) — runs `miyo-rpc check` as a daily scheduled health check of its Testnet Soroban RPC endpoint ([workflow](https://github.com/naninu123/4evergent/blob/main/.github/workflows/rpc-health.yml)).
+- [soroban-devkit](https://github.com/SaboLabs/soroban-devkit) — runs the same daily scheduled `miyo-rpc check` health check of its Testnet Soroban RPC endpoint ([workflow](https://github.com/SaboLabs/soroban-devkit/blob/main/.github/workflows/rpc-health.yml)).
 
 ## Contributing
 
