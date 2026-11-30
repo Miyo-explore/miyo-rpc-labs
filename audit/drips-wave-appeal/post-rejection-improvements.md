@@ -193,7 +193,7 @@ strangers have adopted it.
   - R2 ≥ 5 distinct `_0x<hex>` identifiers in one file
   - R3 a line longer than 2,000 chars
   - R4 ≥ 80 spaces or ≥ 8 tabs mid-line followed by code
-  - R5 JS string-array decoder idiom (`decodeURIComponent` + `fromCharCode`)
+  - R5 JS string-array decoder idiom (URI percent-decoder + char-code builder in one file)
   - R6 `package.json` lifecycle hook or `build.rs` shelling out / downloading
   - R7 filename exactly `init` or `postcss.configs.mjs`
   - R8 encoded token ≥ 1,000 chars in a script-like file (Rust excluded;
@@ -219,7 +219,7 @@ read-only measurements, not executions):
 
 | Fixture | Size | Measured properties | Expected scanner result |
 |---|---|---|---|
-| `init` | 3,310 B, 16 lines | sha1 `d1f66c3b…` (matches none of the 4 known-bad blobs); longest line 2,516 chars; 7 distinct `_0x` ids; 80+-space run + `decodeURIComponent`/`fromCharCode` present | **FAIL — hits R2, R3, R4, R5, R7, R8** (6 hits; R1 negative, as designed — it is synthetic, not a verified blob) |
+| `init` | 3,310 B, 16 lines | sha1 `d1f66c3b…` (matches none of the 4 known-bad blobs); longest line 2,516 chars; 7 distinct `_0x` ids; 80+-space run + decoder idiom present | **FAIL — hits R2, R3, R4, R5, R7, R8** (6 hits; R1 negative, as designed — it is synthetic, not a verified blob) |
 | `postcss.configs.mjs` | 3,345 B, 9 lines | sha1 `38e931cd…` (no R1 match); longest line 3,016 chars; 6 distinct `_0x` ids; 8+-tab run + decoder idiom present | **FAIL — hits R2, R3, R4, R5, R7, R8** (6 hits) |
 | `build.rs` | 144 B | `Command::new("curl")` | **FAIL — R6** (1 hit) |
 | `package.json` | 124 B | `"postinstall": "node setup.js"` | **FAIL — R6** (1 hit) |
