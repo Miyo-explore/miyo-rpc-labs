@@ -103,6 +103,11 @@ re-run; the other six were not re-run because they already passed.
    `src/network.rs` hardcodes the stale passphrase `Test SDF Network ;
    February 2023`. The endpoint is fine; the tool's expected value is wrong.
    Tracked as a follow-up fix (not fixed in this docs-only change).
+
+   > **Correction (2026-11-30):** fixed in v0.3.1 (#32) — the passphrase in
+   > `src/network.rs` is now `Test SDF Network ; September 2015`, and a
+   > live run on 2026-11-30 confirms `check --expected-network testnet`
+   > passes against `https://soroban-testnet.stellar.org`.
 2. **Mainnet `getHealth` / `getNetwork` first-run failures were transient.**
    Both failed with `error: "transport"`, `error_message: "request timed out
    after 15s"`, while the other six checks against the same endpoint passed
@@ -114,6 +119,13 @@ re-run; the other six were not re-run because they already passed.
    The provider is also noticeably slower than the SDF endpoints
    (~0.5–0.7 s per method vs ~0.06–0.1 s; `getLatestLedger` averaged
    2426 ms with a 6204 ms max on the first run).
+
+   > **Correction (2026-11-30):** re-checked with v0.7.0 — a check that
+   > times out now reports `duration_ms: null` and no latency statistics
+   > when no run produced a measured duration, so the latency/timeout
+   > mismatch described above (a 15 s timeout error beside ~0.5 s latency
+   > figures) no longer occurs in that form. Latency statistics only
+   > describe runs that actually completed.
 3. **HTTP connectivity probe:** Stellar JSON-RPC endpoints return `405
    Method Not Allowed` for the plain `GET` probe; per the tool's semantics
    this is still a **Pass** (the endpoint is reachable). Testnet/Futurenet
@@ -137,3 +149,10 @@ cargo build --release
 Endpoint URLs may change; re-verify them against
 https://developers.stellar.org/docs/networks and
 https://developers.stellar.org/docs/data/apis/rpc/providers before re-running.
+
+> **Correction (2026-11-30):** the RPC Providers page has since moved to
+> https://developers.stellar.org/docs/data/rpc/rpc-providers; the old
+> path above still resolves to the same page (verified 2026-11-30), and
+> it still lists `https://mainnet.sorobanrpc.com` as the public Mainnet
+> API. This report is otherwise unchanged — a snapshot of the 2026-11-23
+> run.

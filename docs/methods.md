@@ -4,10 +4,12 @@
 
 ## Arbitrary Method Probing
 
-By default `check` runs the eleven built-in checks (`getHealth`,
+By default `check` runs the twelve built-in method checks (`getHealth`,
 `getNetwork`, `getLatestLedger`, `getVersionInfo`, `getEvents`,
-`getLedgerEntries`, `getLedgers`, `getTransactions`, `getFeeStats`,
-`getTransaction`, `simulateTransaction`) plus `httpConnectivity`. The
+`getLedgerEntries`, `getLedgers`, `retentionWindow`, `getTransactions`,
+`getFeeStats`, `getTransaction`, `simulateTransaction`) plus the
+conditional `contractTtl` check (only with `--contract <C...>`) plus
+`httpConnectivity` — 13 checks by default, 14 with `--contract`. The
 only standard RPC method without a built-in check is `sendTransaction`,
 which this tool deliberately does not support (read-only by design, see
 `ROADMAP.md`). Arbitrary probing remains for methods added by a future

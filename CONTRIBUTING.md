@@ -11,7 +11,8 @@ cd miyo-rpc-labs
 cargo build
 ```
 
-Rust 1.75+ is required (edition 2021).
+Rust 1.78+ is required (edition 2021; `Cargo.lock` v4 needs cargo 1.78 or
+later). CI builds with the stable toolchain.
 
 ## Code Quality
 

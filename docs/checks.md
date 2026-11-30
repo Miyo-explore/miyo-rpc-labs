@@ -155,8 +155,8 @@ validation without a `passphrase` is likewise a `Fail` without an
   no longer simulates). On any network other than Testnet it Skips with
   evidence — the probe contract only exists on Testnet, so the method
   cannot be proven there without a native invocation. The HTTP
-  connectivity probe runs in addition to the twelve method checks
-  (eleven unconditional, plus `contractTtl` when `--contract` is given).
+  connectivity probe runs in addition to the thirteen method checks
+  (twelve unconditional, plus `contractTtl` when `--contract` is given).
 - `contractTtl` reads a contract's instance entry and its Wasm code entry
   via `getLedgerEntries` and reports remaining ledgers until expiry:
   each entry's `liveUntilLedgerSeq` minus the latest ledger sequence

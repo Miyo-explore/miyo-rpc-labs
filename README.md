@@ -46,6 +46,10 @@ purpose checks** and classifying each outcome as:
 - **Pass** — the check completed and the endpoint behaved as expected.
 - **Fail** — the check completed but the endpoint returned an error, a
   non-success HTTP status, or malformed data.
+- **Warn** — the check completed and the endpoint answered, but the observed
+  state is suspicious (a stagnant ledger across `--runs N`, a retention
+  window or contract TTL at/below its threshold). Warnings never change the
+  exit code; only `Fail` exits `1`.
 - **Skip** — the check was not performed (e.g., filtered out by `--method`).
 
 This avoids the common pitfall of interpreting HTTP 200 as "RPC is healthy"
@@ -53,7 +57,9 @@ or a single failed request as "the provider is down."
 
 ## Supported Checks
 
-All checks are run by default. Use `--method <NAME>` to run a single JSON-RPC
+All checks are run by default, except `contractTtl`, which only runs when a
+contract is given (`--contract <C...>`). A default run therefore reports 13
+checks; with `--contract` it reports 14. Use `--method <NAME>` to run a single JSON-RPC
 method check in isolation (the HTTP connectivity check always runs regardless).
 
 | Check              | Method            | Description                                                        |
@@ -89,7 +95,16 @@ cargo build --release
 The binary will be at `target/release/miyo-rpc`. Prebuilt checksummed
 binaries are on [GitHub Releases](https://github.com/Miyo-explore/miyo-rpc-labs/releases)
 — see [docs/installation.md](docs/installation.md) for per-platform download
-and checksum verification.
+and checksum verification. The crate is also published on
+[crates.io](https://crates.io/crates/miyo-rpc) (latest `0.7.0`):
+
+```bash
+cargo install miyo-rpc --locked
+miyo-rpc --version   # miyo-rpc 0.7.0
+```
+
+`--locked` installs exactly the dependency versions in the published
+`Cargo.lock`, so the installed binary matches the release build.
 
 ## Usage
 

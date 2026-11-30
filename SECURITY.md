@@ -4,7 +4,11 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x   | Yes       |
+| 0.7.x   | Yes       |
+| < 0.7.0 | No        |
+
+Only the latest release line is supported; upgrade to the current release
+(`0.7.0`) for fixes.
 
 ## Reporting a Vulnerability
 

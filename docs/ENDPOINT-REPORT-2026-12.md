@@ -1,5 +1,12 @@
 # Public Stellar RPC Endpoint Report — December 2026
 
+> **Correction (2026-11-30):** this is a snapshot of the 2026-11-26 run
+> with tool 0.3.1 — 11 built-in method checks plus `httpConnectivity`
+> (12 rows). Later releases added checks, so a current default run
+> reports 13 checks (`retentionWindow`, v0.6.0) or 14 with `--contract`
+> (`contractTtl`, v0.5.0). The figures below are the 26 Nov run,
+> unchanged.
+
 **Run date:** 2026-11-26, ~11:19–11:21 UTC (18:19–18:21 WIB)
 **Tool:** `miyo-rpc 0.3.1` (built from source, `main` @ `9a1577b`,
 `docs/endpoint-report-2026-12` branch), 11 built-in method checks plus
@@ -70,6 +77,15 @@ envelope/result/result-meta XDR all present. `simulateTransaction` —
 replayed the embedded Testnet probe (hash
 `bbcc753be258d79ad3caa1c66ae150116ab1bc91103b98f7d52a2a4481c38d95`),
 `min_resource_fee` 30962, 1 result, latest ledger 5933671.
+
+> **Correction (2026-11-30):** the probe above was retired in v0.6.1
+> (29 Nov 2026) — the 26 Nov envelope replayed
+> `withdraw_collateral_and_redeem`, whose on-chain obligation state was
+> later consumed, so it started failing on healthy endpoints. The current
+> probe is a no-op `ping` (tx
+> `305ac69b7e3dfd6cbdfc1545ae65482b2a9ea89270ca27c9bcf508a93c4ac16e`,
+> `min_resource_fee` 8724, verified live 2026-11-30). The hash in this
+> report refers to the retired envelope only.
 
 ### Futurenet — `https://rpc-futurenet.stellar.org` — 10/12 pass, 2 skip
 
@@ -144,6 +160,10 @@ The provider is noticeably faster than in November (~0.2 s per method vs
    network the check Skips with that evidence. Arbitrary probing
    (`--method simulateTransaction --params`) remains the path for other
    networks.
+
+   > **Correction (2026-11-30):** the hash above is the retired 26 Nov
+   > probe envelope; the probe was refreshed in v0.6.1 (see the correction
+   > under the Testnet results). The Skip-by-design behavior is unchanged.
 4. **No `Warn` appeared in this run.** `getLatestLedger` passed on all
    three endpoints because the 3 back-to-back samples straddled a ledger
    close on each. The new `Warn` tier (v0.4.0) would report "possibly

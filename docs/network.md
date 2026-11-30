@@ -35,8 +35,9 @@ By default the tool runs every check exactly once (`--runs 1`). Use
   clamped to 10, with a warning printed on stderr. This clamping happens in the CLI layer, so the report always
   reflects the *effective* run count actually executed.
 - **Aggregation**: across runs, the worst status wins using the precedence
-  `Fail > Skip > Pass`. A single `Fail` in any run is never hidden by a `Skip`
-  or `Pass` in another run.
+  `Fail > Warn > Skip > Pass`. A single `Fail` in any run is never hidden by a `Warn`,
+  `Skip` or `Pass` in another run, and a `Warn` is never hidden by a `Skip`
+  or `Pass`.
 - **Latency statistics** are emitted inside the `details` map of each check
   only when more than one run was requested **and** at least one run produced
   a measured duration.
