@@ -189,7 +189,7 @@ limitations are tracked in the "Limitations" section of `docs/checks.md`:
   than mis-flagged.
 - **Dependencies:** Milestone 1.
 - **Priority:** P2 — valuable but expands the status model.
-- **Validation:** 5 unit tests in `src/diagnostics.rs` (advancing / stagnant /
+- **Validation:** 5 unit tests in `src/diagnostics/tests.rs` (advancing / stagnant /
   inconsistent / single-run / no-check), all green under `cargo test`.
 
 ### Milestone 4 — Batch Endpoint Diagnosis (implemented)
