@@ -4,8 +4,8 @@
 — https://github.com/Miyo-explore/miyo-rpc-labs
 **Previous rejection:** 12 November 2026
 **Appeal eligibility date:** 26 November 2026 (two-week waiting period completed)
-**Package verified against:** `main` @ `5f679f25f0356070ddb3b1d51f279d29407b6a3c`
-(Merge PR #81, 30 November 2026)
+**Package verified against:** `main` @ `9ee6f1a9740415f6d1a40bea5d95b97cb7218c3b`
+(Merge PR #83, 30 November 2026)
 **Package prepared:** 30 November 2026
 **Companion evidence:** `baseline-audit.md` (Phase 1),
 `post-rejection-improvements.md` (Phase 2), `ecosystem-relevance.md`
@@ -22,7 +22,7 @@ issues existed).
 | Field | Value | Verified |
 |---|---|---|
 | Default branch | `main` | GitHub API, 30 Nov 2026 |
-| HEAD at packaging | `5f679f25f0356070ddb3b1d51f279d29407b6a3c` (Merge PR #81) | `git log`, 30 Nov 2026 |
+| HEAD at final verification | `9ee6f1a9740415f6d1a40bea5d95b97cb7218c3b` (Merge PR #83) | `git log`, 30 Nov 2026 |
 | Latest release | **v0.7.0**, published 2026-11-29T06:53:33Z, 8 assets (4 platform tarballs + 4 `.sha256` sidecars) | GitHub API, 30 Nov 2026 |
 | Crate | `miyo-rpc` 0.7.0 on crates.io, 5 versions published, 18 total downloads | crates.io API, 30 Nov 2026 |
 | License | Apache-2.0 | GitHub API |
@@ -32,21 +32,32 @@ issues existed).
 | Contributors | 1 (`naninu123`); 0 external contributors | GitHub API, 30 Nov 2026 |
 
 The appeal file itself was added by PR #82 (merge commit
-`d4fd0e0`, 30 November 2026). That merge is docs-only — one file, no
-code, test, or release change — so every technical number in this
-package stays valid. Two counts are explicitly scoped to the packaging
-base `5f679f2` and move by the appeal PR itself: commits since rejection
-(96 at the base, 98 after PR #82, which adds its branch commit plus its
-merge commit) and merged PRs since rejection (44 at the base, 45 after
-PR #82; 54 merged PRs in total repo history at the base, 55 after
-PR #82).
+`d4fd0e0`, 30 November 2026) and its counts were corrected by PR #83
+(merge commit `9ee6f1a`, 30 November 2026). Both merges are docs-only —
+no code, test, or release change — so every technical number in this
+package stays valid. The counts below are stated at the final HEAD
+`9ee6f1a`. At the original packaging base `5f679f2` (Merge PR #81) they
+were lower, and they moved by the appeal PRs themselves: commits since
+rejection 96 at the base, 98 after PR #82 (its branch commit plus its
+merge commit), 100 at the final HEAD after PR #83 (same +2); merged PRs
+since rejection 44 at the base, 45 after PR #82, 46 at the final HEAD;
+54 merged PRs in total repo history at the base, 55 after PR #82, 56 at
+the final HEAD. Counting method (reproducible): commits =
+`git rev-list --count db27c50..HEAD`, where `db27c50` is the last commit
+on `main` before the rejection (3 Nov 2026; the repository was idle
+4–12 Nov, so the SHA range and a date filter `git log
+--since=2026-11-12` give the same result); merged PRs =
+`gh search prs is:pr is:merged merged:>=2026-11-13` (46) and total
+merged = `gh pr list --state merged` (56).
 
 ## 2. What changed since the rejection (12 Nov → 30 Nov 2026)
 
-In the 18 days since rejection the repository shipped **96 commits** and
-**44 merged pull requests** (54 merged PRs in total repo history) —
-counts at the packaging base `5f679f2`; PR #82 itself adds 2 commits and
-1 merged PR, see §1 — against
+In the 18 days since rejection the repository shipped **100 commits** and
+**46 merged pull requests** (56 merged PRs in total repo history) —
+counts at the final HEAD `9ee6f1a`; at the original packaging base
+`5f679f2` they were 96 commits, 44 merged PRs, and 54 total, and the
+appeal PRs #82 and #83 themselves added the remaining 4 commits and 2
+merged PRs, see §1 — against
 a pre-rejection baseline of 41 commits, 10 merged PRs, and 1 release
 (v0.1.0). Eight releases followed the rejection: v0.2.0 → v0.7.0.
 
@@ -74,7 +85,7 @@ PR titles alone) in `post-rejection-improvements.md`:
   Warn; a missing network passphrase now Fails instead of passing;
   `--timeout-secs 0` is rejected; batch task errors are surfaced, never
   dropped; the 3,996-line `diagnostics.rs` was split into domain modules
-  (largest file now 784 lines); dependencies were bumped (reqwest
+  (largest file now 807 lines, `src/diagnostics/tests.rs`); dependencies were bumped (reqwest
   0.12.28 → 0.13.5, clap 4.6.10, url 2.5.9) and Dependabot added.
   One finding remains open by design — **F7, shared run context** —
   and is tracked as issue #68, the proposed next milestone. This package
@@ -111,15 +122,16 @@ PR titles alone) in `post-rejection-improvements.md`:
 
 ## 3. Technical quality and security evidence
 
-Executed 30 November 2026 at `0086f7f` (the only later change, PR #81,
-is docs-only: one README line + one ROADMAP path):
+Executed 30 November 2026 at the final HEAD `9ee6f1a` (first executed
+at `0086f7f`; PRs #81–#83 after that are docs-only: README/ROADMAP
+lines, the appeal file itself, and its count correction):
 
 | Check | Result | Evidence |
 |---|---|---|
 | `cargo fmt --check` | PASS | Exit 0 |
 | `cargo clippy --all-targets --all-features -- -D warnings` | PASS | Exit 0, zero warnings |
 | `cargo test --all-targets` | PASS | **298 passed, 0 failed** (88 lib / 33 CLI / 177 integration); offline mockito suite, no network access |
-| Malware scan on the repo | PASS | `bash scripts/malware-scan.sh`: 59 files scanned, 0 hits, exit 0 |
+| Malware scan on the repo | PASS | `bash scripts/malware-scan.sh`: 60 files scanned, 0 hits, exit 0 |
 | Malware scanner, positive fixtures | PASS | Synthetic dropper-pattern fixtures: 7 files, 14 hits, exit 1 (rules R2–R8 all fired; R1 verified separately by hash substitution — a file whose blob hash was placed in the known-bad list was flagged R1) |
 | Malware scanner, negative fixtures | PASS | Benign controls (`clean.js`, `clean.rs`) in a standalone directory: 2 files, 0 hits, exit 0 |
 | Live doc examples vs Testnet | PASS | Default `check`: 13/13 passed, exit 0; `--method getHealth`: 2 passed / 11 skipped, exit 0; `--output json`: valid JSON, `schema_version: "1.0"`, 13 checks all `pass` — all matching README / `docs/usage.md` |
@@ -220,9 +232,9 @@ being oversold.
 - Baseline audit: `audit/drips-wave-appeal/baseline-audit.md`
 - Post-rejection improvements: `audit/drips-wave-appeal/post-rejection-improvements.md`
 - Ecosystem relevance: `audit/drips-wave-appeal/ecosystem-relevance.md`
-- Key merged PRs since rejection: #21–#23, #24–#31, #38–#53, #55–#67
-  (incl. #67 malware-detection CI), #78–#81 (appeal-readiness audit,
-  docs reconciliation). The only non-merged PR in repo history is #64
+- Key merged PRs since rejection: #21–#23, #24–#31, #38–#54, #55–#67
+  (incl. #67 malware-detection CI), #78–#83 (appeal-readiness audit,
+  docs reconciliation, appeal package + count correction). The only non-merged PR in repo history is #64
   (Dependabot reqwest bump, closed unmerged, superseded by manual PR
   #65).
 - Contributor issues: #68–#77 —
@@ -236,7 +248,7 @@ being oversold.
 
 > Miyo RPC Labs was rejected on 12 November 2026 as a thin,
 > single-contributor project with no adoption signal. In the eighteen
-> days since, it has shipped 96 commits and 44 merged pull requests
+> days since, it has shipped 100 commits and 46 merged pull requests
 > across eight releases (v0.2.0–v0.7.0), growing from a 5-check
 > connectivity probe into a 13-check, read-only Stellar RPC diagnostic
 > with ledger-progression warnings, a 19-shape provider error taxonomy,
