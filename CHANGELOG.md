@@ -208,7 +208,8 @@ This project ships **two decoupled version numbers**:
 - Provider error taxonomy (#35): every failed check now carries an
   `error_shape` in its `details` (human and JSON), naming *how* the
   provider failed — `rate_limited`, `html_error_page`,
-  `http_server_error`, `http_client_error`, `method_not_found` (-32601),
+  `http_server_error`, `http_client_error`, `http_error`,
+  `method_not_found` (-32601),
   `invalid_params` (-32602), `internal_error` (-32603),
   `json_rpc_error`, `non_json_response`, `malformed_response`,
   `oversized_response`, `unsupported_method`, `missing_field`,
@@ -217,6 +218,11 @@ This project ships **two decoupled version numbers**:
   (`classify_error_shape` in `src/error.rs`). `IssueCategory` values
   and exit codes are unchanged; the full table is documented in
   `docs/checks.md`.
+
+  > **Correction (2026-11-30):** the list above originally omitted
+  > `http_error` (any other non-200 HTTP status). The taxonomy shipped
+  > with 18 shapes in v0.4.0; `simulation_error` in v0.6.1 made 19.
+  > The complete 19-shape table is in `docs/checks.md`.
 
 ### Added — Public endpoint report (2026-11-26)
 - `docs/ENDPOINT-REPORT-2026-12.md`: live run of all 11 built-in checks

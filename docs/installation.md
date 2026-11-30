@@ -19,6 +19,21 @@ cargo build --release
 
 The binary will be at `target/release/miyo-rpc`.
 
+### From crates.io
+
+The crate is published on [crates.io](https://crates.io/crates/miyo-rpc)
+(latest `0.7.0`, published 2026-11-29). Install the latest release with the
+published lockfile so the build matches the release:
+
+```bash
+cargo install miyo-rpc --locked
+miyo-rpc --version   # miyo-rpc 0.7.0
+```
+
+To pin a specific release, add `--version <VERSION>` (e.g.
+`cargo install miyo-rpc --locked --version 0.7.0`). The installed binary
+lands in `~/.cargo/bin` (add it to `PATH` if needed).
+
 ### Prebuilt binaries
 
 GitHub Releases ship checksummed `.tar.gz` artifacts per platform, named

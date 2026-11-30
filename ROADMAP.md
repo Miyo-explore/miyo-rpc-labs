@@ -49,9 +49,11 @@ v0.1.0 resolves the original roadmap gaps: network-identity validation
 (`--expected-network`), cross-run ledger progression (`--runs`), `--compare`
 for cross-endpoint divergence, machine-readable `schema_version` (`"1.0"`),
 URL sanitization, and a CI + release workflow now ship. By-design scope limits
-for the current release (plain-`GET` connectivity semantics, only eleven built-in
-JSON-RPC methods, no sustained
-benchmarking) are documented in the README "Limitations" section.
+for the current release (plain-`GET` connectivity semantics, twelve
+unconditional built-in JSON-RPC method checks plus the conditional
+`contractTtl` check, no sustained
+benchmarking) are documented in the "Limitations" section of
+`docs/checks.md`.
 
 ## 3. Scope and Design Principles
 
@@ -91,34 +93,35 @@ benchmarking) are documented in the README "Limitations" section.
 
 ## 4. Current State and Gap Analysis
 
-### What exists today (verified in `main` @ 906df1e — PR #65 merged; latest release `v0.7.0`)
+### What exists today (verified in `main` @ 24f9f30 — PR #67 merged; latest release `v0.7.0`)
 
 | Capability | Status | Evidence |
 |------------|--------|----------|
-| HTTP connectivity check | Implemented | `src/diagnostics.rs:227` |
-| `getHealth`, `getNetwork`, `getLatestLedger`, `getVersionInfo`, `getEvents`, `getLedgerEntries`, `getLedgers`, `retentionWindow`, `getTransactions`, `getFeeStats`, `getTransaction`, `simulateTransaction`, `contractTtl` method checks | Implemented | `src/diagnostics.rs:524` |
-| `contractTtl` — contract instance + code TTL via `getLedgerEntries` (`--contract <C...>`, `--ttl-threshold`, default 17280; Warn at/below threshold, inclusive) | Implemented | `src/diagnostics.rs`, `src/cli.rs` |
-| `retentionWindow` — ledger retention window via `getLedgers` (`--min-retention`, default 17280; Warn at/below threshold, inclusive; Skip when `oldestLedger` is missing) | Implemented | `src/diagnostics.rs`, `src/cli.rs` |
-| Worst-status aggregation (`Fail > Warn > Skip > Pass`) | Implemented | `src/diagnostics.rs:34` |
-| Repeated runs (`--runs`, clamped `[1, 10]`) | Implemented | `src/cli.rs:64`, `src/diagnostics.rs:414` |
-| Latency statistics (min/avg/max/run_count) | Implemented | `src/diagnostics.rs:516-532` |
-| Human + JSON output | Implemented | `src/output.rs:100,155` |
-| URL sanitization (userinfo + query params) | Implemented | `src/output.rs:39` |
-| Exit codes (0/1/2) | Implemented | `src/main.rs:39,45,47` |
-| `--method` single-check filter | Implemented | `src/diagnostics.rs:420` |
-| Error classification (`IssueCategory`) | Implemented | `src/error.rs:13` |
-| Deterministic test suite (mockito) | Implemented | `tests/diagnostics.rs`, `Cargo.toml:33` |
+| HTTP connectivity check | Implemented | `src/diagnostics/checks/connectivity.rs` |
+| `getHealth`, `getNetwork`, `getLatestLedger`, `getVersionInfo`, `getEvents`, `getLedgerEntries`, `getLedgers`, `retentionWindow`, `getTransactions`, `getFeeStats`, `getTransaction`, `simulateTransaction`, `contractTtl` method checks | Implemented | `src/diagnostics/checks/mod.rs` (`all_checks`, `BUILTIN_METHODS`) |
+| `contractTtl` — contract instance + code TTL via `getLedgerEntries` (`--contract <C...>`, `--ttl-threshold`, default 17280; Warn at/below threshold, inclusive) | Implemented | `src/diagnostics/checks/ttl.rs`, `src/cli.rs` |
+| `retentionWindow` — ledger retention window via `getLedgers` (`--min-retention`, default 17280; Warn at/below threshold, inclusive; Skip when `oldestLedger` is missing) | Implemented | `src/diagnostics/checks/retention.rs`, `src/cli.rs` |
+| Worst-status aggregation (`Fail > Warn > Skip > Pass`) | Implemented | `src/diagnostics/types.rs` (`worst_status`) |
+| Repeated runs (`--runs`, clamped `[1, 10]`) | Implemented | `src/cli.rs`, `src/diagnostics/report.rs` (`run_all`) |
+| Latency statistics (min/avg/max/run_count) | Implemented | `src/diagnostics/report.rs` (`aggregate`) |
+| Human + JSON output | Implemented | `src/output.rs` (`format_human`, `format_json`) |
+| URL sanitization (userinfo + query params) | Implemented | `src/output.rs` (`sanitize_url`) |
+| Exit codes (0/1/2) | Implemented | `src/main.rs` |
+| `--method` single-check filter | Implemented | `src/diagnostics/report.rs` |
+| Error classification (`IssueCategory`) | Implemented | `src/diagnostics/types.rs` |
+| Deterministic test suite (mockito) | Implemented | `tests/diagnostics.rs`, `Cargo.toml` (`[dev-dependencies]`) |
 | CI (fmt, clippy, test) | Implemented | `.github/workflows/ci.yml` |
-| Arbitrary JSON-RPC method probing (`--method` + `--params` / `--params-file`) | Implemented | `src/diagnostics.rs`, `src/cli.rs` |
-| HTTP 429 classified as `rate_limited` (+ `Retry-After` in `details`) | Implemented | `src/error.rs`, `src/diagnostics.rs` |
-| `--user-agent` override + `--max-response-bytes` cap (`check`-only) | Implemented | `src/cli.rs`, `src/diagnostics.rs` |
-| `--no-follow-redirects` (`check`-only; `httpConnectivity` honours it too) | Implemented | `src/cli.rs`, `src/diagnostics.rs` |
+| Malware-detection scan (rules R1–R8, red on dropper patterns, green when clean) | Implemented | `scripts/malware-scan.sh`, `.github/workflows/malware-scan.yml`, `docs/malware-scan.md` |
+| Arbitrary JSON-RPC method probing (`--method` + `--params` / `--params-file`) | Implemented | `src/diagnostics/checks/arbitrary.rs`, `src/cli.rs` |
+| HTTP 429 classified as `rate_limited` (+ `Retry-After` in `details`) | Implemented | `src/error.rs` |
+| `--user-agent` override + `--max-response-bytes` cap (`check`-only) | Implemented | `src/cli.rs`, `src/client.rs` |
+| `--no-follow-redirects` (`check`-only; `httpConnectivity` honours it too) | Implemented | `src/cli.rs`, `src/diagnostics/checks/connectivity.rs` |
 | `futurenet` known network for `--expected-network` | Implemented | `src/network.rs` |
 | Testnet passphrase corrected (`September 2015`, verified live) | Implemented | `src/network.rs` |
 | `batch --output human` + per-endpoint timeout (docs + tests) | Implemented | `src/output.rs`, `src/main.rs` |
 | `NO_COLOR` + non-TTY color gating in human output | Implemented | `src/output.rs` |
 | Public endpoint diagnostic report (mainnet/testnet/futurenet, 8 methods, 3 runs each) | Implemented | `docs/ENDPOINT-REPORT-2026-11.md` |
-| `Warn` status tier — `getLatestLedger` downgrades on stagnant/inconsistent ledgers across `--runs N` (exit codes unchanged) | Implemented | `src/diagnostics.rs`, `src/output.rs` |
+| `Warn` status tier — `getLatestLedger` downgrades on stagnant/inconsistent ledgers across `--runs N` (exit codes unchanged) | Implemented | `src/diagnostics/report.rs`, `src/output.rs` |
 | Provider error taxonomy — `error_shape` in failed checks' `details` | Implemented | `src/error.rs` |
 | Public endpoint diagnostic report (mainnet/testnet/futurenet, 11 methods, 3 runs each) | Implemented | `docs/ENDPOINT-REPORT-2026-12.md` |
 
@@ -126,7 +129,7 @@ benchmarking) are documented in the README "Limitations" section.
 
 The gaps that motivated M1–M6 were all **resolved in the `v0.1.0` release**
 (see `CHANGELOG.md`); each maps to a shipped milestone. Remaining, unaddressed
-limitations are tracked in the README "Limitations" section:
+limitations are tracked in the "Limitations" section of `docs/checks.md`:
 
 | Gap | Resolution |
 |-----|------------|
@@ -223,7 +226,8 @@ limitations are tracked in the README "Limitations" section:
   warnings` / `cargo test --all-targets` green. Hosted CI green on every `main`
   push; tag releases executed for `v0.1.0` (release workflow run `40001191938`)
   and `v0.2.0` (run `44447776098`, success), `v0.3.0` (run `45536491155`,
-  success), and `v0.3.1` (run `45800636187`, success).
+  success), `v0.3.1` (run `45800636187`, success), and every release since
+  through `v0.7.0` (run `46235179515`, success).
 
 ### Milestone 6 — Cross-Platform Releases (implemented — shipped in `v0.1.0`)
 
@@ -237,7 +241,9 @@ limitations are tracked in the README "Limitations" section:
 - **Priority:** P3.
 - **Validation:** YAML lint clean; all four matrix targets compiled and packaged
   on hosted runners for `v0.1.0`, `v0.2.0`, `v0.3.0`, and `v0.3.1` (release workflow runs
-  `40001191938`, `44447776098`, `45536491155`, and `45800636187` — 4 builds + publish success each).
+  `40001191938`, `44447776098`, `45536491155`, and `45800636187` — 4 builds + publish success each),
+  and for every release since through `v0.7.0` (run `46235179515`, success;
+  all 8 artifacts — 4 targets plus `.sha256` sidecars — published).
 
 ## 6. Success Criteria
 
@@ -257,7 +263,7 @@ limitations are tracked in the README "Limitations" section:
 | Hardcoding passphrases couples us to Stellar network constants | Low | Accept — passphrases are public, stable, and rarely rotate. Re-evaluate if a network upgrade changes them. |
 | Unknown network names could silently no-op | Medium | Reject unknown names with exit code `2` rather than ignoring. |
 | Adding new fields mid-trajectory may break consumers | Medium | Gate behind `schema_version` (Milestone 2) after this milestone. |
-| Ledger progression needs a `Warn` tier beyond Pass/Fail/Skip | Medium | Implemented in v0.4.0: `Warn` with precedence Fail > Warn > Skip > Pass; `getLatestLedger` downgrades on stagnant/inconsistent ledgers across `--runs N`; exit codes unchanged. |
+| Ledger progression needs a `Warn` tier beyond Pass/Fail/Skip | Medium | Implemented in v0.4.0: `Warn` with precedence Fail > Warn > Skip > Pass; `getLatestLedger` downgrades on stagnant/inconsistent ledgers across `--runs N`; exit codes unchanged. The tier now also covers `retentionWindow` (v0.6.0) and `contractTtl` (v0.5.0) threshold breaches. |
 
 ## 8. Immediate Next Steps
 
@@ -265,9 +271,15 @@ M1–M6 are complete and shipped in `v0.1.0`.
 
 - **Completed (M5):** CI + tag-triggered releases with checksummed binaries;
   `CHANGELOG.md` + versioning policy (`schema_version` decoupled from crate version).
-  Release workflow run 45810641361 (`v0.4.0`, success).
+  Release workflow run 45810641361 (`v0.4.0`, success); latest release `v0.7.0`
+  (run 46235179515, success).
 - **Completed (M6):** multi-platform release matrix (Linux/macOS-Windows),
   per-platform install instructions.
+- **Status as of v0.7.0 (2026-11-30):** all milestones M1–M6 are implemented;
+  nothing is planned, experimental, or deprecated. Post-v0.1.0 shipped work —
+  `contractTtl`, `retentionWindow`, the `Warn` tier's threshold coverage, the
+  19-shape provider error taxonomy, batch flags, and the malware-detection
+  scan (R1–R8) — is tracked in the §4 table above.
 - **Next (not a milestone):** gather user feedback after the first tagged release.
 
 1. Run `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-targets`.

@@ -53,17 +53,21 @@ automation.
   of stalling the whole batch. A value of 0 is rejected with exit code 2
   (a zero timeout would fail every check).
 
-**Human output** (`--output human`):
+**Human output** (`--output human`, default run — 13 checks per endpoint):
 
 ```
 Miyo RPC Labs v0.7.0
 Batch diagnosis: 2 endpoint(s)
 
-  https://soroban-testnet.stellar.org [PASS] 5 passed, 0 failed
+  https://soroban-testnet.stellar.org [PASS] 13 passed, 0 failed
   ftp://bad [INVALID] 'ftp://bad': scheme must be http or https
 
 Summary: 2 total, 1 valid, 1 invalid, 1 healthy, 0 failed (exit code 0)
 ```
+
+(Verified live 2026-11-30. An invalid line does not change the exit code:
+exit `0` here because the one valid endpoint is healthy; see the table
+above.)
 
 **JSON structure** (`--output json`, versioned with `schema_version`):
 
@@ -84,7 +88,7 @@ Summary: 2 total, 1 valid, 1 invalid, 1 healthy, 0 failed (exit code 0)
       "error": "'ftp://bad': scheme must be http or https"
     }
   ],
-  "summary": { "total": 2, "valid": 1, "invalid": 1, "healthy": 1, "failed": 0, "exit_code": 1 }
+  "summary": { "total": 2, "valid": 1, "invalid": 1, "healthy": 1, "failed": 0, "exit_code": 0 }
 }
 ```
 
