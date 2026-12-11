@@ -1,6 +1,7 @@
 //! [`GetLedgerEntriesCheck`]: the built-in `getLedgerEntries` check.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{fail_result, parse_u64_field};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
@@ -41,6 +42,10 @@ impl RpcCheck for GetLedgerEntriesCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        // This check makes a single self-contained call and needs no
+        // shared resolution; the context is accepted for the trait
+        // contract and ignored.
+        _ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();

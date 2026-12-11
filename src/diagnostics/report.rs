@@ -6,6 +6,7 @@ use crate::client::{RpcClient, RpcClientConfig};
 use crate::diagnostics::checks::{
     all_checks_with_options, http_connectivity_check, ArbitraryMethodCheck, TtlCheckConfig,
 };
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{fail_result, skip_result};
 use crate::diagnostics::types::{
     worst_status, CheckResult, CheckStatus, DiagnosticReport, IssueCategory, ReportSummary,
@@ -136,6 +137,10 @@ impl DiagnosticReport {
         // Run diagnostics `runs` times, collecting raw results for aggregation.
         let mut per_run: Vec<Vec<CheckResult>> = Vec::with_capacity(runs);
         for _ in 0..runs {
+            // Fresh shared resolutions for this run: the latest ledger,
+            // the network identity, and the two shared pages resolve at
+            // most once here and are never reused by the next run.
+            let ctx = RunContext::new();
             let mut run_results: Vec<CheckResult> =
                 vec![http_connectivity_check(url, timeout, &user_agent, follow_redirects).await];
 
@@ -160,7 +165,7 @@ impl DiagnosticReport {
                         continue;
                     }
                 }
-                run_results.push(check.run(&client).await);
+                run_results.push(check.run(&client, &ctx).await);
             }
             per_run.push(run_results);
         }
@@ -262,7 +267,11 @@ impl DiagnosticReport {
                 method_name: method.to_string(),
                 params: params.clone(),
             };
-            run_results.push(probe.run(&client).await);
+            // The probe ignores the context by design (it is a single
+            // user-specified call), but a fresh context per run keeps the
+            // call shape uniform with the built-in path.
+            let ctx = RunContext::new();
+            run_results.push(probe.run(&client, &ctx).await);
             per_run.push(run_results);
         }
 

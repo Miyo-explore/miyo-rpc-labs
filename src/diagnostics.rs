@@ -23,12 +23,15 @@
 //! `miyo_rpc::diagnostics::…`) keep working unchanged.
 
 pub(crate) mod checks;
+pub mod context;
 mod helpers;
 mod report;
 #[cfg(test)]
 mod tests;
 mod types;
 mod xdr;
+
+pub use context::{RunContext, SharedCall};
 
 pub use checks::{
     all_checks, all_checks_with_options, http_connectivity_check, is_builtin_method,

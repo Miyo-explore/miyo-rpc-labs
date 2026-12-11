@@ -1,6 +1,7 @@
 //! [`ContractTtlCheck`]: the built-in `contractTtl` check.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{
     fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
 };
@@ -57,8 +58,10 @@ pub struct TtlCheckConfig {
 /// is gone, not merely close to expiry.**
 ///
 /// The check only runs when a contract was supplied (`--contract`): with
-/// no contract it reports `Skip`. It makes three RPC calls per run
-/// (`getLatestLedger` + two `getLedgerEntries`), all read-only;
+/// no contract it reports `Skip`. In a filtered run it makes three RPC
+/// calls (`getLatestLedger` + two `getLedgerEntries`), all read-only;
+/// in a full run the `getLatestLedger` resolution is shared with the
+/// other checks through the run context, so no extra call is made.
 /// `duration_ms` is the sum of the calls that ran, not just the last
 /// one (audit F11).
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +81,7 @@ impl RpcCheck for ContractTtlCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
@@ -106,10 +110,11 @@ impl RpcCheck for ContractTtlCheck {
             };
             let contract_strkey = crate::network::encode_contract_id(&contract_id);
 
-            // 1. Resolve the latest ledger sequence.
-            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((info, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => (info.duration.as_millis() as u64, seq),
+            // 1. Resolve the latest ledger sequence from the shared
+            // resolution.
+            let (latest_ms, sequence) = match ctx.latest_ledger(client).await {
+                Ok(shared) => match parse_ledger_sequence(&shared.result) {
+                    Some(seq) => (shared.duration_ms, seq),
                     None => {
                         return fail_result(
                             method,

@@ -2,6 +2,7 @@
 //! check, replaying the embedded Testnet probe transaction.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{fail_result, fail_result_with_duration, parse_u64_field};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
@@ -80,17 +81,18 @@ impl RpcCheck for SimulateTransactionCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
             let method = "simulateTransaction";
 
-            // 1. Resolve the network: the probe envelope is only valid
-            // on Testnet.
-            let (net_ms, passphrase) = match client.call::<Value>("getNetwork", None).await {
-                Ok((info, result)) => match result.get("passphrase").and_then(Value::as_str) {
-                    Some(passphrase) => (info.duration.as_millis() as u64, passphrase.to_string()),
+            // 1. Resolve the network from the shared resolution: the
+            // probe envelope is only valid on Testnet.
+            let (net_ms, passphrase) = match ctx.network(client).await {
+                Ok(shared) => match shared.result.get("passphrase").and_then(Value::as_str) {
+                    Some(passphrase) => (shared.duration_ms, passphrase.to_string()),
                     None => {
                         return fail_result(
                             method,

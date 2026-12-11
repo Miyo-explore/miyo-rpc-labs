@@ -1,6 +1,7 @@
 //! [`SimpleMethodCheck`]: a no-parameter built-in method check.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{fail_result, parse_u64_field};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use crate::error::MiyoError;
@@ -102,6 +103,7 @@ impl RpcCheck for SimpleMethodCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         let method_name = self.method_name;
         let description = self.description;
@@ -111,8 +113,28 @@ impl RpcCheck for SimpleMethodCheck {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
 
-            match client.call::<Value>(method_name, None).await {
-                Ok((info, result)) => {
+            // The latest ledger and the network identity are shared
+            // with the derived checks: resolve them once per run
+            // through the context instead of asking the endpoint again
+            // for each consumer. The other no-parameter methods keep
+            // their own direct call — their results are not shared.
+            let call_result: Result<(u64, u16, Value), MiyoError> = match method_name {
+                "getLatestLedger" => ctx
+                    .latest_ledger(client)
+                    .await
+                    .map(|shared| (shared.duration_ms, shared.http_status, shared.result)),
+                "getNetwork" => ctx
+                    .network(client)
+                    .await
+                    .map(|shared| (shared.duration_ms, shared.http_status, shared.result)),
+                _ => client
+                    .call::<Value>(method_name, None)
+                    .await
+                    .map(|(info, result)| (info.duration.as_millis() as u64, info.status, result)),
+            };
+
+            match call_result {
+                Ok((duration_ms, http_status, result)) => {
                     // A result that fails its method's validation fails
                     // the check: the method answered, but without the
                     // field — or value — its result is defined by.
@@ -127,10 +149,9 @@ impl RpcCheck for SimpleMethodCheck {
                             ),
                         );
                     }
-                    let duration_ms = info.duration.as_millis() as u64;
                     let mut details = serde_json::Map::new();
                     details.insert("description".to_string(), Value::String(description.to_string()));
-                    details.insert("http_status".to_string(), Value::Number(serde_json::Number::from(info.status)));
+                    details.insert("http_status".to_string(), Value::Number(serde_json::Number::from(http_status)));
 
                     if let Some(field) = primary_field {
                         if let Some(val) = result.get(field) {
@@ -171,7 +192,7 @@ impl RpcCheck for SimpleMethodCheck {
                         status: CheckStatus::Pass,
                         timestamp,
                         duration_ms: Some(duration_ms),
-                        http_status: Some(info.status),
+                        http_status: Some(http_status),
                         endpoint: endpoint.clone(),
                         details: if details.is_empty() { None } else { Some(details) },
                         error: None,

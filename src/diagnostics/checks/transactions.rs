@@ -2,6 +2,7 @@
 //! `getTransactions` (plural) and `getTransaction` (singular) checks.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{
     fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
 };
@@ -42,19 +43,22 @@ impl RpcCheck for GetTransactionsCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
             let method = "getTransactions";
 
-            // 1. Resolve startLedger from getLatestLedger: the request is
-            // rejected when startLedger is outside the retained window, so
-            // a hardcoded ledger would rot. The latest ledger is always in
-            // range (startLedger is inclusive).
-            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((info, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => (info.duration.as_millis() as u64, seq),
+            // 1. Resolve startLedger from the shared latest ledger: the
+            // request is rejected when startLedger is outside the
+            // retained window, so a hardcoded ledger would rot. The
+            // latest ledger is always in range (startLedger is
+            // inclusive). The resolution is shared with every other
+            // check in the run, so all of them observe the same ledger.
+            let (latest_ms, sequence) = match ctx.latest_ledger(client).await {
+                Ok(shared) => match parse_ledger_sequence(&shared.result) {
+                    Some(seq) => (shared.duration_ms, seq),
                     None => {
                         return fail_result(
                             method,
@@ -80,16 +84,15 @@ impl RpcCheck for GetTransactionsCheck {
                 }
             };
 
-            // 2. Fetch one page of transactions starting at the latest ledger.
-            let params = serde_json::json!({
-                "startLedger": sequence,
-                "pagination": { "limit": GET_TRANSACTIONS_PAGE_LIMIT },
-            });
+            // 2. Fetch one page of transactions starting at the latest
+            // ledger. The page is shared with the `getTransaction`
+            // check, which reads the first hash out of the same page.
             let evidence = format!(
                 "Sent JSON-RPC 2.0 POST to {endpoint} with method 'getTransactions' and params {{startLedger: {sequence}, pagination: {{limit: {GET_TRANSACTIONS_PAGE_LIMIT}}}}} (startLedger resolved from getLatestLedger)."
             );
-            match client.call::<Value>(method, Some(params)).await {
-                Ok((info, result)) => {
+            match ctx.transactions_page(client).await {
+                Ok(page) => {
+                    let result = &page.result;
                     let transactions = match result.get("transactions").and_then(Value::as_array) {
                         Some(transactions) => transactions,
                         None => {
@@ -102,14 +105,14 @@ impl RpcCheck for GetTransactionsCheck {
                                         .to_string(),
                                 ),
                                 evidence,
-                                Some(latest_ms + info.duration.as_millis() as u64),
+                                Some(latest_ms + page.duration_ms),
                             );
                         }
                     };
                     // `duration_ms` sums both RPC calls in this check
                     // (audit F11): the `getLatestLedger` resolution
                     // plus the `getTransactions` page fetch.
-                    let duration_ms = latest_ms + info.duration.as_millis() as u64;
+                    let duration_ms = latest_ms + page.duration_ms;
                     let mut details = serde_json::Map::new();
                     details.insert(
                         "description".to_string(),
@@ -117,7 +120,7 @@ impl RpcCheck for GetTransactionsCheck {
                     );
                     details.insert(
                         "http_status".to_string(),
-                        Value::Number(serde_json::Number::from(info.status)),
+                        Value::Number(serde_json::Number::from(page.http_status)),
                     );
                     details.insert(
                         "start_ledger".to_string(),
@@ -127,13 +130,13 @@ impl RpcCheck for GetTransactionsCheck {
                         "transactions_returned".to_string(),
                         Value::Number(serde_json::Number::from(transactions.len())),
                     );
-                    if let Some(latest) = parse_u64_field(&result, "latestLedger") {
+                    if let Some(latest) = parse_u64_field(result, "latestLedger") {
                         details.insert(
                             "latest_ledger".to_string(),
                             Value::Number(serde_json::Number::from(latest)),
                         );
                     }
-                    if let Some(oldest) = parse_u64_field(&result, "oldestLedger") {
+                    if let Some(oldest) = parse_u64_field(result, "oldestLedger") {
                         details.insert(
                             "oldest_ledger".to_string(),
                             Value::Number(serde_json::Number::from(oldest)),
@@ -154,7 +157,7 @@ impl RpcCheck for GetTransactionsCheck {
                         status: CheckStatus::Pass,
                         timestamp,
                         duration_ms: Some(duration_ms),
-                        http_status: Some(info.status),
+                        http_status: Some(page.http_status),
                         endpoint: endpoint.clone(),
                         details: Some(details),
                         error: None,
@@ -201,17 +204,19 @@ impl RpcCheck for GetTransactionCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
             let method = "getTransaction";
 
-            // 1. Resolve startLedger from getLatestLedger (same as the
-            // getTransactions check: a hardcoded ledger would rot).
-            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((info, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => (info.duration.as_millis() as u64, seq),
+            // 1. Resolve startLedger from the shared latest ledger (same
+            // as the getTransactions check: a hardcoded ledger would
+            // rot).
+            let (latest_ms, sequence) = match ctx.latest_ledger(client).await {
+                Ok(shared) => match parse_ledger_sequence(&shared.result) {
+                    Some(seq) => (shared.duration_ms, seq),
                     None => {
                         return fail_result(
                             method,
@@ -238,11 +243,8 @@ impl RpcCheck for GetTransactionCheck {
             };
 
             // 2. Fetch one page of transactions starting at the latest
-            // ledger and take the first hash.
-            let page_params = serde_json::json!({
-                "startLedger": sequence,
-                "pagination": { "limit": GET_TRANSACTIONS_PAGE_LIMIT },
-            });
+            // ledger and take the first hash. The page is shared with
+            // the `getTransactions` check, which requests the same page.
             let page_evidence = format!(
                 "Sent JSON-RPC 2.0 POST to {endpoint} with method 'getTransactions' and params {{startLedger: {sequence}, pagination: {{limit: {GET_TRANSACTIONS_PAGE_LIMIT}}}}} (startLedger resolved from getLatestLedger)."
             );
@@ -250,12 +252,10 @@ impl RpcCheck for GetTransactionCheck {
             // resolution, plus the `getTransactions` page fetch once it
             // completes.
             let mut page_ms = latest_ms;
-            let tx_hash = match client
-                .call::<Value>("getTransactions", Some(page_params))
-                .await
-            {
-                Ok((page_info, result)) => {
-                    page_ms += page_info.duration.as_millis() as u64;
+            let tx_hash = match ctx.transactions_page(client).await {
+                Ok(page) => {
+                    page_ms += page.duration_ms;
+                    let result = &page.result;
                     match result.get("transactions").and_then(Value::as_array) {
                         Some(transactions) => match transactions.first() {
                             // Live `getTransactions` pages carry the hash as

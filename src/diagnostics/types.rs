@@ -2,6 +2,7 @@
 //! trait, and the aggregate [`DiagnosticReport`] shape.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::error::MiyoError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,6 +116,13 @@ pub struct CheckResult {
 }
 
 /// A single diagnostic check. Implementors define the `run` method.
+///
+/// `run` receives the per-run [`RunContext`](crate::diagnostics::RunContext)
+/// alongside the client. Checks that need a shared resolution (latest
+/// ledger, network identity, a ledger/transaction page) read it from the
+/// context instead of issuing their own call, so every check in one run
+/// observes the same answer. Checks that do not need a shared value
+/// ignore the context.
 pub trait RpcCheck {
     /// Human-readable name of this check.
     fn name(&self) -> &str;
@@ -123,6 +131,7 @@ pub trait RpcCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>>;
 }
 

@@ -2,6 +2,7 @@
 //! JSON-RPC method.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{describe_params, fail_result, insert_result};
 use crate::diagnostics::types::{CheckResult, CheckStatus, RpcCheck};
 use serde_json::Value;
@@ -44,6 +45,11 @@ impl RpcCheck for ArbitraryMethodCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        // An arbitrary probe is a single user-specified call by
+        // definition: it must not read from — or populate — the shared
+        // resolutions, so the context is accepted for the trait
+        // contract and ignored.
+        _ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         // Use a distinct report name when the probe method would otherwise
         // collide with the internal `httpConnectivity` check that always runs

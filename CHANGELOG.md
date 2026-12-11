@@ -24,6 +24,22 @@ This project ships **two decoupled version numbers**:
   Consumers MUST read `schema_version` and MUST ignore fields they do not
   recognize.
 
+## [Unreleased]
+
+### Changed
+- A default `check` run now resolves the latest ledger, the network
+  identity, and each shared page (`getLedgers` / `getTransactions`)
+  once per run and reuses the result across checks: 20 requests per run
+  (19 JSON-RPC calls + the connectivity probe) become 12 (11 + the
+  probe). Check verdicts, details, and the JSON report shape are
+  unchanged; `--runs N` still re-resolves fresh on every run, and
+  filtered runs (`--method`) make exactly the calls they made before.
+- `RpcCheck::run` takes the per-run `RunContext` as a second argument,
+  alongside the client. The new `RunContext` (and its `SharedCall`
+  result type) are exported from `miyo_rpc::diagnostics`. This is a
+  breaking change for out-of-tree `RpcCheck` implementors; in-tree
+  checks are updated.
+
 ## [0.7.0] - 2026-11-29
 
 ### Fixed

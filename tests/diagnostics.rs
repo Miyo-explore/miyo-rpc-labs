@@ -7932,3 +7932,892 @@ async fn batch_http_connectivity_filter_runs_probe() {
     get.assert_async().await;
     post.assert_async().await;
 }
+
+// ────────────────────────────
+// Shared per-run resolution
+// ────────────────────────────
+//
+// The latest ledger, the network identity, and the two shared pages
+// (getLedgers / getTransactions) resolve once per run and are reused by
+// every check in that run. These tests pin the call counts with mockito
+// expectations and the ledger values the derived checks observe.
+
+const SHARED_LEDGER: u64 = 2002985;
+const SHARED_LEDGER_HASH: &str = "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984";
+const SHARED_TX_HASH: &str = "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984";
+const SHARED_OLDEST_LEDGER: u64 = 1985000;
+const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
+
+/// Mock a healthy endpoint for a full default run, except the
+/// `getLatestLedger` mock, which the caller creates so the test controls
+/// its behavior (healthy with an expected hit count, or failing).
+/// Returns the (network, ledgers-page, transactions-page) shared mocks
+/// for explicit hit-count assertion. Every other method answers with a
+/// valid result and no hit expectation.
+fn mock_full_run_without_latest(
+    server: &mut mockito::Server,
+    network_hits: usize,
+    ledgers_hits: usize,
+    transactions_hits: usize,
+) -> (mockito::Mock, mockito::Mock, mockito::Mock) {
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getHealth""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .create();
+
+    let network = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getNetwork""#.to_string(),
+        ))
+        .expect(network_hits)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "passphrase": TESTNET_PASSPHRASE,
+                "protocolVersion": 20,
+                "friendbotUrl": "https://friendbot-testnet.stellar.org/"
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getVersionInfo""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "version": "23.0.1",
+                "commitHash": "fcd2f0523f04279bae4502f3e3fa00ca627e6f6a",
+                "buildTimestamp": "2025-05-10T11:18:38",
+                "captiveCoreVersion": "stellar-core 23.0.1",
+                "protocolVersion": 23
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getEvents""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "events": [
+                    {"type": "contract", "ledger": "2002985", "ledgerClosedAt": "1765223032", "contractId": "CDLZUD4T7B6R2P2L2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2Y2", "topic": ["transfer"], "value": "AAAAAQ=="},
+                    {"type": "system", "ledger": "2002985", "ledgerClosedAt": "1765223032", "topic": [], "value": "AAAAAQ=="}
+                ],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": 2002900,
+                "cursor": "2002985-0000000001"
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getLedgerEntries""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "entries": [],
+                "latestLedger": SHARED_LEDGER
+            }
+        })))
+        .create();
+
+    let ledgers = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getLedgers""#.to_string(),
+        ))
+        .expect(ledgers_hits)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "ledgers": [
+                    {"hash": SHARED_LEDGER_HASH, "sequence": SHARED_LEDGER, "ledgerCloseTime": "1765223032"}
+                ],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": SHARED_OLDEST_LEDGER,
+                "cursor": "2002985"
+            }
+        })))
+        .create();
+
+    let transactions = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getTransactions""#.to_string(),
+        ))
+        .expect(transactions_hits)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "transactions": [
+                    {"status": "SUCCESS", "txHash": SHARED_TX_HASH, "ledger": SHARED_LEDGER, "createdAt": "1765223032", "applicationOrder": 1, "feeCharged": "100", "operationCount": 1, "envelopeXdr": "AAAAAQ==", "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA", "resultMetaXdr": "AAAAAA=="}
+                ],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": 2002900,
+                "cursor": "2002985-0000000001"
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getFeeStats",
+            "params": null
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "sorobanInclusionFee": {
+                    "max": 600, "min": 100, "mode": 100,
+                    "p10": 100, "p20": 100, "p30": 100, "p40": 100,
+                    "p50": 100, "p60": 100, "p70": 100, "p80": 100,
+                    "p90": 100, "p95": 200, "p99": 500,
+                    "transactionCount": 575, "ledgerCount": 50
+                },
+                "inclusionFee": {
+                    "max": 300, "min": 100, "mode": 100,
+                    "p10": 100, "p20": 100, "p30": 100, "p40": 100,
+                    "p50": 100, "p60": 100, "p70": 100, "p80": 100,
+                    "p90": 100, "p95": 100, "p99": 200,
+                    "transactionCount": 153, "ledgerCount": 10
+                },
+                "latestLedger": SHARED_LEDGER
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getTransaction",
+            "params": {"hash": SHARED_TX_HASH}
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "SUCCESS",
+                "txHash": SHARED_TX_HASH,
+                "ledger": SHARED_LEDGER,
+                "createdAt": "1765223032",
+                "applicationOrder": 1,
+                "feeCharged": "100",
+                "operationCount": 1,
+                "envelopeXdr": "AAAAAQ==",
+                "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA",
+                "resultMetaXdr": "AAAAAA=="
+            }
+        })))
+        .create();
+
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"simulateTransaction""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": simulate_success_result()
+        })))
+        .create();
+
+    (network, ledgers, transactions)
+}
+
+/// Mock a healthy `getLatestLedger` answering exactly `hits` calls with
+/// the shared ledger.
+fn mock_shared_latest_ledger(server: &mut mockito::Server, hits: usize) -> mockito::Mock {
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getLatestLedger""#.to_string(),
+        ))
+        .expect(hits)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "id": SHARED_LEDGER_HASH,
+                "sequence": SHARED_LEDGER,
+                "closeTime": "1765223032"
+            }
+        })))
+        .create()
+}
+
+/// A default run resolves the latest ledger, the network identity, and
+/// each shared page exactly once — and every check still passes with
+/// the same ledger values it saw before sharing.
+#[tokio::test]
+async fn shared_resolutions_called_once_per_default_run() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    let latest = mock_shared_latest_ledger(&mut server, 1);
+    let (network, ledgers, transactions) = mock_full_run_without_latest(&mut server, 1, 1, 1);
+
+    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+
+    assert_eq!(report.summary.passed, 13);
+    assert_eq!(report.summary.failed, 0);
+    for name in [
+        "getHealth",
+        "getNetwork",
+        "getLatestLedger",
+        "getVersionInfo",
+        "getEvents",
+        "getLedgerEntries",
+        "getLedgers",
+        "retentionWindow",
+        "getTransactions",
+        "getFeeStats",
+        "getTransaction",
+        "simulateTransaction",
+    ] {
+        assert_eq!(
+            find_check(&report, name).status,
+            CheckStatus::Pass,
+            "{name} should pass"
+        );
+    }
+
+    latest.assert_async().await;
+    network.assert_async().await;
+    ledgers.assert_async().await;
+    transactions.assert_async().await;
+
+    // Ledger consistency: every derived check observed the same ledger.
+    let latest_details = find_check(&report, "getLatestLedger")
+        .details
+        .as_ref()
+        .expect("getLatestLedger details");
+    assert_eq!(latest_details.get("sequence"), Some(&json!(SHARED_LEDGER)));
+    assert_eq!(
+        latest_details.get("id"),
+        Some(&Value::String(SHARED_LEDGER_HASH.to_string()))
+    );
+    for name in ["getEvents", "getLedgers", "getTransactions"] {
+        let details = find_check(&report, name)
+            .details
+            .as_ref()
+            .expect("derived check details");
+        assert_eq!(
+            details.get("start_ledger"),
+            Some(&json!(SHARED_LEDGER)),
+            "{name} start_ledger"
+        );
+    }
+    let retention = find_check(&report, "retentionWindow")
+        .details
+        .as_ref()
+        .expect("retentionWindow details");
+    assert_eq!(retention.get("latest_ledger"), Some(&json!(SHARED_LEDGER)));
+    assert_eq!(
+        retention.get("oldest_ledger"),
+        Some(&json!(SHARED_OLDEST_LEDGER))
+    );
+    assert_eq!(
+        retention.get("retained_ledgers"),
+        Some(&json!(SHARED_LEDGER - SHARED_OLDEST_LEDGER))
+    );
+    let txn = find_check(&report, "getTransaction")
+        .details
+        .as_ref()
+        .expect("getTransaction details");
+    assert_eq!(txn.get("ledger"), Some(&json!(SHARED_LEDGER)));
+    assert_eq!(
+        txn.get("tx_hash"),
+        Some(&Value::String(SHARED_TX_HASH.to_string()))
+    );
+}
+
+/// When the shared latest-ledger resolution fails, every dependent
+/// check Fails — never Skips — and neither shared page is fetched at
+/// all, while checks that do not depend on the resolution keep passing.
+#[tokio::test]
+async fn shared_resolution_failure_fails_dependent_checks() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    let latest = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getLatestLedger""#.to_string(),
+        ))
+        .expect(1)
+        .with_status(500)
+        .with_header("content-type", "text/html")
+        .with_body("boom")
+        .create();
+    // The pages are never fetched: their fetch is gated on the shared
+    // resolution, so zero hits is the expected count here.
+    let (network, ledgers, transactions) = mock_full_run_without_latest(&mut server, 1, 0, 0);
+
+    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+
+    assert_eq!(
+        find_check(&report, "getLatestLedger").status,
+        CheckStatus::Fail
+    );
+    for name in [
+        "getEvents",
+        "getLedgers",
+        "retentionWindow",
+        "getTransactions",
+        "getTransaction",
+    ] {
+        assert_eq!(
+            find_check(&report, name).status,
+            CheckStatus::Fail,
+            "{name} must Fail on a failed shared resolution, not Skip"
+        );
+    }
+    for name in [
+        "getHealth",
+        "getNetwork",
+        "getVersionInfo",
+        "getLedgerEntries",
+        "getFeeStats",
+        "simulateTransaction",
+    ] {
+        assert_eq!(
+            find_check(&report, name).status,
+            CheckStatus::Pass,
+            "{name} does not depend on the shared resolution and should pass"
+        );
+    }
+
+    latest.assert_async().await;
+    network.assert_async().await;
+    ledgers.assert_async().await;
+    transactions.assert_async().await;
+}
+
+/// `--runs 2` re-resolves fresh on every run: run 2 sees an advancing
+/// ledger, and each run fetches its own pages with its own start ledger.
+/// A cross-run cache would serve run 1's page to run 2 and leave the
+/// run-2 page mocks unhit.
+#[tokio::test]
+async fn each_run_resolves_fresh() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    // Run 1 sees 2002985, run 2 sees 2002986: the ledger advances.
+    mock_latest_ledger_seq_hash(&mut server, SHARED_LEDGER, SHARED_LEDGER_HASH);
+    mock_latest_ledger_seq_hash(&mut server, SHARED_LEDGER + 1, SHARED_LEDGER_HASH);
+
+    let network = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getNetwork""#.to_string(),
+        ))
+        .expect(2)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "passphrase": TESTNET_PASSPHRASE,
+                "protocolVersion": 20,
+                "friendbotUrl": "https://friendbot-testnet.stellar.org/"
+            }
+        })))
+        .create();
+
+    // One page mock per run per page, pinned to that run's start ledger.
+    let mut page_mocks = Vec::new();
+    for sequence in [SHARED_LEDGER, SHARED_LEDGER + 1] {
+        page_mocks.push(
+            server
+                .mock("POST", "/")
+                .match_body(mockito::Matcher::PartialJson(json!({
+                    "jsonrpc": "2.0",
+                    "method": "getLedgers",
+                    "params": {"startLedger": sequence, "pagination": {"limit": 2}}
+                })))
+                .expect(1)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(echo_id_body(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "ledgers": [
+                            {"hash": SHARED_LEDGER_HASH, "sequence": sequence, "ledgerCloseTime": "1765223032"}
+                        ],
+                        "latestLedger": sequence,
+                        "oldestLedger": SHARED_OLDEST_LEDGER,
+                        "cursor": "2002985"
+                    }
+                })))
+                .create(),
+        );
+        page_mocks.push(
+            server
+                .mock("POST", "/")
+                .match_body(mockito::Matcher::PartialJson(json!({
+                    "jsonrpc": "2.0",
+                    "method": "getTransactions",
+                    "params": {"startLedger": sequence, "pagination": {"limit": 2}}
+                })))
+                .expect(1)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(echo_id_body(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "transactions": [
+                            {"status": "SUCCESS", "txHash": SHARED_TX_HASH, "ledger": sequence, "createdAt": "1765223032", "applicationOrder": 1, "feeCharged": "100", "operationCount": 1, "envelopeXdr": "AAAAAQ==", "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA", "resultMetaXdr": "AAAAAA=="}
+                        ],
+                        "latestLedger": sequence,
+                        "oldestLedger": 2002900,
+                        "cursor": "2002985-0000000001"
+                    }
+                })))
+                .create(),
+        );
+    }
+
+    // Remaining methods answer every run the same way.
+    for (method, result) in [
+        ("getHealth", json!({"status": "healthy"})),
+        (
+            "getVersionInfo",
+            json!({"version": "23.0.1", "commitHash": "fcd2f0523f04279bae4502f3e3fa00ca627e6f6a", "buildTimestamp": "2025-05-10T11:18:38", "captiveCoreVersion": "stellar-core 23.0.1", "protocolVersion": 23}),
+        ),
+        (
+            "getEvents",
+            json!({"events": [], "latestLedger": SHARED_LEDGER, "oldestLedger": 2002900, "cursor": ""}),
+        ),
+        (
+            "getLedgerEntries",
+            json!({"entries": [], "latestLedger": SHARED_LEDGER}),
+        ),
+    ] {
+        server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex(format!(r#""method":"{method}""#)))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(echo_id_body(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": result
+            })))
+            .create();
+    }
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getFeeStats",
+            "params": null
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "sorobanInclusionFee": {
+                    "max": 600, "min": 100, "mode": 100,
+                    "p10": 100, "p20": 100, "p30": 100, "p40": 100,
+                    "p50": 100, "p60": 100, "p70": 100, "p80": 100,
+                    "p90": 100, "p95": 200, "p99": 500,
+                    "transactionCount": 575, "ledgerCount": 50
+                },
+                "inclusionFee": {
+                    "max": 300, "min": 100, "mode": 100,
+                    "p10": 100, "p20": 100, "p30": 100, "p40": 100,
+                    "p50": 100, "p60": 100, "p70": 100, "p80": 100,
+                    "p90": 100, "p95": 100, "p99": 200,
+                    "transactionCount": 153, "ledgerCount": 10
+                },
+                "latestLedger": SHARED_LEDGER
+            }
+        })))
+        .create();
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getTransaction",
+            "params": {"hash": SHARED_TX_HASH}
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "SUCCESS",
+                "txHash": SHARED_TX_HASH,
+                "ledger": SHARED_LEDGER,
+                "createdAt": "1765223032",
+                "applicationOrder": 1,
+                "feeCharged": "100",
+                "operationCount": 1,
+                "envelopeXdr": "AAAAAQ==",
+                "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA",
+                "resultMetaXdr": "AAAAAA=="
+            }
+        })))
+        .create();
+    server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"simulateTransaction""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": simulate_success_result()
+        })))
+        .create();
+
+    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 2).await;
+
+    // Run 2 observed a different ledger than run 1: the resolution is
+    // fresh per run, not cached across runs.
+    let latest_check = find_check(&report, "getLatestLedger");
+    assert_eq!(latest_check.status, CheckStatus::Pass);
+    let evidence = latest_check.evidence.as_deref().unwrap_or("");
+    assert!(
+        evidence.contains("advanced from 2002985 to 2002986"),
+        "ledger-health evidence must record the advance: {evidence}"
+    );
+    for name in [
+        "getEvents",
+        "getLedgers",
+        "retentionWindow",
+        "getTransactions",
+        "getTransaction",
+    ] {
+        assert_eq!(
+            find_check(&report, name).status,
+            CheckStatus::Pass,
+            "{name} should pass in both runs"
+        );
+    }
+
+    network.assert_async().await;
+    for mock in page_mocks {
+        mock.assert_async().await;
+    }
+}
+
+/// A filtered `--method getEvents` run makes exactly the calls it made
+/// before sharing: one latest-ledger resolution plus the events page.
+#[tokio::test]
+async fn filtered_get_events_run_makes_two_calls() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    let latest = mock_shared_latest_ledger(&mut server, 1);
+    let events = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getEvents""#.to_string(),
+        ))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "events": [],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": 2002900,
+                "cursor": ""
+            }
+        })))
+        .create();
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+
+    let check = find_check(&report, "getEvents");
+    assert_eq!(check.status, CheckStatus::Pass);
+    let details = check.details.as_ref().expect("getEvents details");
+    assert_eq!(details.get("start_ledger"), Some(&json!(SHARED_LEDGER)));
+
+    latest.assert_async().await;
+    events.assert_async().await;
+}
+
+/// A filtered `--method retentionWindow` run still requests the same
+/// page the `getLedgers` check requests (same start ledger, same
+/// limit): sharing the page did not change its parameters.
+#[tokio::test]
+async fn filtered_retention_window_run_requests_same_page() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    let latest = mock_shared_latest_ledger(&mut server, 1);
+    let ledgers = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getLedgers",
+            "params": {"startLedger": SHARED_LEDGER, "pagination": {"limit": 2}}
+        })))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "ledgers": [
+                    {"hash": SHARED_LEDGER_HASH, "sequence": SHARED_LEDGER, "ledgerCloseTime": "1765223032"}
+                ],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": SHARED_OLDEST_LEDGER,
+                "cursor": "2002985"
+            }
+        })))
+        .create();
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("retentionWindow"), 1).await;
+
+    let check = find_check(&report, "retentionWindow");
+    assert_eq!(check.status, CheckStatus::Pass);
+    let details = check.details.as_ref().expect("retentionWindow details");
+    assert_eq!(
+        details.get("retained_ledgers"),
+        Some(&json!(SHARED_LEDGER - SHARED_OLDEST_LEDGER))
+    );
+
+    latest.assert_async().await;
+    ledgers.assert_async().await;
+}
+
+/// A filtered `--method getTransaction` run still takes its hash from
+/// the shared transactions page: one latest resolution, one page
+/// fetch, one `getTransaction` call.
+#[tokio::test]
+async fn filtered_get_transaction_run_reads_hash_from_shared_page() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    let latest = mock_shared_latest_ledger(&mut server, 1);
+    let page = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getTransactions",
+            "params": {"startLedger": SHARED_LEDGER, "pagination": {"limit": 2}}
+        })))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "transactions": [
+                    {"status": "SUCCESS", "txHash": SHARED_TX_HASH, "ledger": SHARED_LEDGER, "createdAt": "1765223032", "applicationOrder": 1, "feeCharged": "100", "operationCount": 1, "envelopeXdr": "AAAAAQ==", "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA", "resultMetaXdr": "AAAAAA=="}
+                ],
+                "latestLedger": SHARED_LEDGER,
+                "oldestLedger": 2002900,
+                "cursor": "2002985-0000000001"
+            }
+        })))
+        .create();
+    let txn = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "getTransaction",
+            "params": {"hash": SHARED_TX_HASH}
+        })))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "SUCCESS",
+                "txHash": SHARED_TX_HASH,
+                "ledger": SHARED_LEDGER,
+                "createdAt": "1765223032",
+                "applicationOrder": 1,
+                "feeCharged": "100",
+                "operationCount": 1,
+                "envelopeXdr": "AAAAAQ==",
+                "resultXdr": "AAAAAAAAAAGQAAAAAAAAAA",
+                "resultMetaXdr": "AAAAAA=="
+            }
+        })))
+        .create();
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+
+    let check = find_check(&report, "getTransaction");
+    assert_eq!(check.status, CheckStatus::Pass);
+    let details = check.details.as_ref().expect("getTransaction details");
+    assert_eq!(
+        details.get("tx_hash"),
+        Some(&Value::String(SHARED_TX_HASH.to_string()))
+    );
+
+    latest.assert_async().await;
+    page.assert_async().await;
+    txn.assert_async().await;
+}
+
+/// A filtered `--method simulateTransaction` run resolves the network
+/// once and simulates once — the network resolution is shared, not
+/// repeated.
+#[tokio::test]
+async fn filtered_simulate_run_resolves_network_once() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+
+    let network = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getNetwork""#.to_string(),
+        ))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "passphrase": TESTNET_PASSPHRASE,
+                "protocolVersion": 20,
+                "friendbotUrl": "https://friendbot-testnet.stellar.org/"
+            }
+        })))
+        .create();
+    let simulate = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0",
+            "method": "simulateTransaction",
+            "params": {"transaction": miyo_rpc::diagnostics::SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE}
+        })))
+        .expect(1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": simulate_success_result()
+        })))
+        .create();
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
+            .await;
+
+    assert_eq!(
+        find_check(&report, "simulateTransaction").status,
+        CheckStatus::Pass
+    );
+
+    network.assert_async().await;
+    simulate.assert_async().await;
+}

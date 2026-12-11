@@ -1,6 +1,7 @@
 //! [`GetEventsCheck`]: the built-in `getEvents` check.
 
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{
     fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
 };
@@ -36,19 +37,22 @@ impl RpcCheck for GetEventsCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
             let method = "getEvents";
 
-            // 1. Resolve startLedger from getLatestLedger: the request is
-            // rejected when startLedger is outside the retained window, so
-            // a hardcoded ledger would rot. The latest ledger is always in
-            // range (startLedger is inclusive).
-            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((info, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => (info.duration.as_millis() as u64, seq),
+            // 1. Resolve startLedger from the shared latest ledger: the
+            // request is rejected when startLedger is outside the
+            // retained window, so a hardcoded ledger would rot. The
+            // latest ledger is always in range (startLedger is
+            // inclusive). The resolution is shared with every other
+            // check in the run, so all of them observe the same ledger.
+            let (latest_ms, sequence) = match ctx.latest_ledger(client).await {
+                Ok(shared) => match parse_ledger_sequence(&shared.result) {
+                    Some(seq) => (shared.duration_ms, seq),
                     None => {
                         return fail_result(
                             method,
