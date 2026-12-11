@@ -52,6 +52,17 @@ automation.
   budget, so one slow endpoint fails its own checks with a timeout instead
   of stalling the whole batch. A value of 0 is rejected with exit code 2
   (a zero timeout would fail every check).
+- **Redirects** — `--no-follow-redirects` is available on `batch` too:
+  with the flag set, a 3xx response is reported as a redirect failure
+  instead of being followed. Redirects otherwise follow the same
+  same-host-only policy as `check` (see [Usage](usage.md)).
+- **Endpoint guard** — every line is validated like a `check` endpoint
+  before any request is made (see [Usage](usage.md)): the URL must be
+  `http`/`https` and resolve to a global address. Loopback, private,
+  link-local, and other non-global targets are invalid lines — there is
+  **no private-endpoint opt-out in batch**, so a batch file can only
+  diagnose publicly reachable endpoints. A line that fails validation is
+  kept in the output with `valid: false` and the rejection reason.
 
 **Human output** (`--output human`, default run — 13 checks per endpoint):
 

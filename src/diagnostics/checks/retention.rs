@@ -2,6 +2,7 @@
 
 use super::ledgers::GET_LEDGERS_PAGE_LIMIT;
 use crate::client::RpcClient;
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{
     fail_result, fail_result_with_duration, parse_ledger_sequence, parse_u64_field,
 };
@@ -51,9 +52,11 @@ pub const DEFAULT_MIN_RETENTION: u64 = LEDGERS_PER_DAY;
 /// response and could misstate the window (audit F10). An RPC or
 /// transport error, or a malformed response, is a `Fail` like the other
 /// checks. Runs by default — it needs no new input, unlike
-/// `contractTtl`. It makes two RPC calls per run (`getLatestLedger` +
-/// `getLedgers`), all read-only; `duration_ms` is the sum of both
-/// calls, not just the last one (audit F11).
+/// `contractTtl`. In a filtered run it makes two RPC calls
+/// (`getLatestLedger` + `getLedgers`), all read-only; in a full run both
+/// are shared with the other checks through the run context, so no
+/// extra call is made. `duration_ms` is the sum of both calls, not just
+/// the last one (audit F11).
 #[derive(Debug, Clone, Copy)]
 pub struct RetentionWindowCheck {
     /// Warn threshold in ledgers (inclusive).
@@ -68,16 +71,18 @@ impl RpcCheck for RetentionWindowCheck {
     fn run<'a>(
         &'a self,
         client: &'a RpcClient,
+        ctx: &'a RunContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CheckResult> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = client.sanitized_url();
             let timestamp = chrono::Utc::now().to_rfc3339();
             let method = "retentionWindow";
 
-            // 1. Resolve the latest ledger sequence.
-            let (latest_ms, sequence) = match client.call::<Value>("getLatestLedger", None).await {
-                Ok((info, result)) => match parse_ledger_sequence(&result) {
-                    Some(seq) => (info.duration.as_millis() as u64, seq),
+            // 1. Resolve the latest ledger sequence from the shared
+            // resolution.
+            let (latest_ms, sequence) = match ctx.latest_ledger(client).await {
+                Ok(shared) => match parse_ledger_sequence(&shared.result) {
+                    Some(seq) => (shared.duration_ms, seq),
                     None => {
                         return fail_result(
                             method,
@@ -104,15 +109,13 @@ impl RpcCheck for RetentionWindowCheck {
             };
 
             // 2. Fetch one page of ledgers starting at the latest ledger.
-            let params = serde_json::json!({
-                "startLedger": sequence,
-                "pagination": { "limit": GET_LEDGERS_PAGE_LIMIT },
-            });
+            // The page is shared with the `getLedgers` check, which
+            // requests the same page (same start ledger, same limit).
             let evidence = format!(
                 "Sent JSON-RPC 2.0 POST to {endpoint} with method 'getLedgers' and params {{startLedger: {sequence}, pagination: {{limit: {GET_LEDGERS_PAGE_LIMIT}}}}} (startLedger resolved from getLatestLedger)."
             );
-            let (info, result) = match client.call::<Value>("getLedgers", Some(params)).await {
-                Ok(v) => v,
+            let page = match ctx.ledgers_page(client).await {
+                Ok(page) => page,
                 Err(e) => {
                     return fail_result_with_duration(
                         method,
@@ -124,6 +127,7 @@ impl RpcCheck for RetentionWindowCheck {
                     );
                 }
             };
+            let result = &page.result;
             if result.get("ledgers").and_then(Value::as_array).is_none() {
                 return fail_result_with_duration(
                     method,
@@ -133,7 +137,7 @@ impl RpcCheck for RetentionWindowCheck {
                         "getLedgers result has no 'ledgers' array".to_string(),
                     ),
                     evidence,
-                    Some(latest_ms + info.duration.as_millis() as u64),
+                    Some(latest_ms + page.duration_ms),
                 );
             }
             // A missing `latestLedger` is a Skip, not a silent fallback
@@ -142,7 +146,7 @@ impl RpcCheck for RetentionWindowCheck {
             // own latest ledger, masking a malformed response — and
             // the sibling `oldestLedger` field one branch below
             // already Skips when unusable.
-            let latest = match parse_u64_field(&result, "latestLedger") {
+            let latest = match parse_u64_field(result, "latestLedger") {
                 Some(latest) => latest,
                 None => {
                     return CheckResult {
@@ -162,7 +166,7 @@ impl RpcCheck for RetentionWindowCheck {
                     };
                 }
             };
-            let oldest = match parse_u64_field(&result, "oldestLedger") {
+            let oldest = match parse_u64_field(result, "oldestLedger") {
                 Some(oldest) => oldest,
                 None => {
                     return CheckResult {
@@ -214,7 +218,7 @@ impl RpcCheck for RetentionWindowCheck {
             // `duration_ms` sums both RPC calls in this check
             // (audit F11): the `getLatestLedger` resolution plus the
             // `getLedgers` page fetch.
-            let duration_ms = latest_ms + info.duration.as_millis() as u64;
+            let duration_ms = latest_ms + page.duration_ms;
             let mut details = serde_json::Map::new();
             details.insert(
                 "description".to_string(),
@@ -224,7 +228,7 @@ impl RpcCheck for RetentionWindowCheck {
             );
             details.insert(
                 "http_status".to_string(),
-                Value::Number(serde_json::Number::from(info.status)),
+                Value::Number(serde_json::Number::from(page.http_status)),
             );
             details.insert(
                 "latest_ledger".to_string(),
@@ -254,7 +258,7 @@ impl RpcCheck for RetentionWindowCheck {
                 status,
                 timestamp,
                 duration_ms: Some(duration_ms),
-                http_status: Some(info.status),
+                http_status: Some(page.http_status),
                 endpoint: endpoint.clone(),
                 details: Some(details),
                 error,

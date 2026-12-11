@@ -4,19 +4,28 @@
 
 use crate::client::{RpcClient, RpcClientConfig};
 use crate::diagnostics::checks::{
-    all_checks_with_options, http_connectivity_check, ArbitraryMethodCheck, TtlCheckConfig,
+    all_checks_with_options, http_connectivity_check_with_validated, ArbitraryMethodCheck,
+    TtlCheckConfig,
 };
+use crate::diagnostics::context::RunContext;
 use crate::diagnostics::helpers::{fail_result, skip_result};
 use crate::diagnostics::types::{
     worst_status, CheckResult, CheckStatus, DiagnosticReport, IssueCategory, ReportSummary,
     RpcCheck,
 };
+use crate::error::MiyoError;
 use crate::output::sanitize_url;
+use crate::url_guard::{validate_url, GuardOptions, ValidatedEndpoint};
 use serde_json::Value;
 use std::time::Duration;
 
 impl DiagnosticReport {
     /// Run all diagnostic checks against the endpoint and return a full report.
+    ///
+    /// A `runs` value of `0` is normalized to one real run: this API
+    /// returns a report and has no error channel for a zero run, so
+    /// returning an empty report that looks successful is not an option.
+    /// (The CLI differs: it rejects `--runs 0` as a usage error, exit 2.)
     pub async fn run_all(
         url: &str,
         timeout: Duration,
@@ -30,7 +39,9 @@ impl DiagnosticReport {
     ///
     /// Same as [`run_all`](Self::run_all) but honors the config's
     /// `user_agent` and `max_response_bytes` overrides (used by the
-    /// `--user-agent` / `--max-response-bytes` CLI flags).
+    /// `--user-agent` / `--max-response-bytes` CLI flags). As with
+    /// [`run_all`](Self::run_all), a `runs` value of `0` is normalized
+    /// to one real run; the CLI rejects `--runs 0` with exit 2 instead.
     pub async fn run_all_with_config(
         url: &str,
         config: RpcClientConfig,
@@ -48,7 +59,9 @@ impl DiagnosticReport {
     /// when `ttl` is `Some` the `contractTtl` check runs against that
     /// contract (see [`all_checks_with_options`]), and when
     /// `retention_threshold` is `Some` it overrides
-    /// `DEFAULT_MIN_RETENTION` for the `retentionWindow` check.
+    /// `DEFAULT_MIN_RETENTION` for the `retentionWindow` check. As with
+    /// [`run_all`](Self::run_all), a `runs` value of `0` is normalized
+    /// to one real run; the CLI rejects `--runs 0` with exit 2 instead.
     pub async fn run_all_with_config_and_contract(
         url: &str,
         config: RpcClientConfig,
@@ -57,73 +70,185 @@ impl DiagnosticReport {
         ttl: Option<TtlCheckConfig>,
         retention_threshold: Option<u64>,
     ) -> Self {
+        // Guard against a false "success" on an empty report: a run must
+        // execute at least once. The CLI rejects zero runs as a usage
+        // error; this keeps the library API safe for any caller that
+        // passes 0 (same guard as `run_arbitrary_probe_with_config`).
+        let runs = runs.max(1);
         let endpoint = sanitize_url(url);
-        let timeout = config.timeout;
-        let user_agent = config.user_agent.clone();
-        let follow_redirects = config.follow_redirects;
-        let client = match RpcClient::new(url, config) {
+        let validated = match validate_url(
+            url,
+            &GuardOptions {
+                allow_private: config.allow_private,
+            },
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                return Self::synthesized_validation_failure(
+                    &endpoint,
+                    &e,
+                    "Validate endpoint URL",
+                    method_filter,
+                    ttl,
+                    retention_threshold,
+                );
+            }
+        };
+        let client = match RpcClient::from_validated(validated.clone(), config.clone()) {
             Ok(c) => c,
             Err(e) => {
-                // Can't even build a client — the checks that were
-                // requested fail, and the rest are Skipped exactly as
-                // in the success path: a `--method` filter applies
-                // here too, so `--method getHealth` against an invalid
-                // URL reports 12 Skip + 1 Fail, not 13 Fail (audit
-                // F14). The connectivity probe is filtered the same
-                // way — in this path no check actually ran, so every
-                // row is synthesized from the build error. (In the
-                // success path the probe still always runs; that
-                // behavior is unchanged.)
-                let timestamp = chrono::Utc::now().to_rfc3339();
-
-                let mut checks: Vec<CheckResult> =
-                    all_checks_with_options(ttl, method_filter, retention_threshold)
-                        .iter()
-                        .map(|c| {
-                            if method_filter.is_some_and(|m| m != c.name()) {
-                                skip_result(c.name(), &endpoint, timestamp.clone())
-                            } else {
-                                fail_result(
-                                    c.name(),
-                                    &endpoint,
-                                    timestamp.clone(),
-                                    &e,
-                                    format!("Build RpcClient for {endpoint}."),
-                                )
-                            }
-                        })
-                        .collect();
-
-                // Also add HTTP connectivity as a check.
-                let connectivity =
-                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await;
-                checks.insert(
-                    0,
-                    if method_filter.is_some_and(|m| m != "httpConnectivity") {
-                        skip_result("httpConnectivity", &endpoint, timestamp.clone())
-                    } else {
-                        connectivity
-                    },
+                return Self::synthesized_validation_failure(
+                    &endpoint,
+                    &e,
+                    "Build RpcClient for",
+                    method_filter,
+                    ttl,
+                    retention_threshold,
                 );
-
-                // Client initialization failed — no retry loop was executed.
-                // Report completed runs as 1 (the single connectivity attempt).
-                let summary = summarize(&checks, 1);
-                return Self {
-                    tool_version: crate::VERSION.to_string(),
-                    endpoint,
-                    runs: 1,
-                    checks,
-                    summary,
-                };
             }
         };
 
+        Self::run_all_inner(
+            &client,
+            &validated,
+            &config,
+            method_filter,
+            runs,
+            ttl,
+            retention_threshold,
+        )
+        .await
+    }
+
+    /// Run all checks against an already-validated endpoint: no DNS
+    /// lookup is performed here, and the client dials exactly the
+    /// validated addresses. The caller is responsible for validation.
+    pub(crate) async fn run_all_with_validated(
+        validated: &ValidatedEndpoint,
+        config: RpcClientConfig,
+        method_filter: Option<&str>,
+        runs: usize,
+        ttl: Option<TtlCheckConfig>,
+        retention_threshold: Option<u64>,
+    ) -> Self {
+        let runs = runs.max(1);
+        let endpoint = sanitize_url(&validated.original);
+        let client = match RpcClient::from_validated(validated.clone(), config.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                return Self::synthesized_validation_failure(
+                    &endpoint,
+                    &e,
+                    "Build RpcClient for",
+                    method_filter,
+                    ttl,
+                    retention_threshold,
+                );
+            }
+        };
+        Self::run_all_inner(
+            &client,
+            validated,
+            &config,
+            method_filter,
+            runs,
+            ttl,
+            retention_threshold,
+        )
+        .await
+    }
+
+    /// A report synthesized when the endpoint fails validation or the
+    /// client cannot be built: every requested check fails and the
+    /// rest are skipped per the `--method` filter, exactly as in the
+    /// success path — a `--method getHealth` against an invalid URL
+    /// reports 12 Skip + 1 Fail, not 13 Fail. The connectivity row is
+    /// synthesized from the same error: in this path no check actually
+    /// ran, so NO request is made — not even the connectivity probe.
+    fn synthesized_validation_failure(
+        endpoint: &str,
+        err: &MiyoError,
+        action: &str,
+        method_filter: Option<&str>,
+        ttl: Option<TtlCheckConfig>,
+        retention_threshold: Option<u64>,
+    ) -> Self {
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let mut checks: Vec<CheckResult> =
+            all_checks_with_options(ttl, method_filter, retention_threshold)
+                .iter()
+                .map(|c| {
+                    if method_filter.is_some_and(|m| m != c.name()) {
+                        skip_result(c.name(), endpoint, timestamp.clone())
+                    } else {
+                        fail_result(
+                            c.name(),
+                            endpoint,
+                            timestamp.clone(),
+                            err,
+                            format!("{action} {endpoint}."),
+                        )
+                    }
+                })
+                .collect();
+        checks.insert(
+            0,
+            if method_filter.is_some_and(|m| m != "httpConnectivity") {
+                skip_result("httpConnectivity", endpoint, timestamp.clone())
+            } else {
+                fail_result(
+                    "httpConnectivity",
+                    endpoint,
+                    timestamp,
+                    err,
+                    format!("{action} {endpoint}."),
+                )
+            },
+        );
+
+        // No run was executed. Report completed runs as 1, matching the
+        // runs.max(1) normalization in the entry points.
+        let summary = summarize(&checks, 1);
+        Self {
+            tool_version: crate::VERSION.to_string(),
+            endpoint: endpoint.to_string(),
+            runs: 1,
+            checks,
+            summary,
+        }
+    }
+
+    /// The run loop shared by [`run_all_with_config_and_contract`] and
+    /// [`run_all_with_validated`]: `runs` iterations over the
+    /// connectivity probe plus the built-in checks, then aggregation.
+    async fn run_all_inner(
+        client: &RpcClient,
+        validated: &ValidatedEndpoint,
+        config: &RpcClientConfig,
+        method_filter: Option<&str>,
+        runs: usize,
+        ttl: Option<TtlCheckConfig>,
+        retention_threshold: Option<u64>,
+    ) -> Self {
+        let endpoint = sanitize_url(&validated.original);
         // Run diagnostics `runs` times, collecting raw results for aggregation.
         let mut per_run: Vec<Vec<CheckResult>> = Vec::with_capacity(runs);
         for _ in 0..runs {
-            let mut run_results: Vec<CheckResult> =
-                vec![http_connectivity_check(url, timeout, &user_agent, follow_redirects).await];
+            // Fresh shared resolutions for this run: the latest ledger,
+            // the network identity, and the two shared pages resolve at
+            // most once here and are never reused by the next run.
+            let ctx = RunContext::new();
+            let mut run_results: Vec<CheckResult> = vec![
+                http_connectivity_check_with_validated(
+                    validated,
+                    config.timeout,
+                    &config.user_agent,
+                    config.follow_redirects,
+                )
+                .await,
+            ];
 
             let checks = all_checks_with_options(ttl, method_filter, retention_threshold);
             for check in &checks {
@@ -146,7 +271,7 @@ impl DiagnosticReport {
                         continue;
                     }
                 }
-                run_results.push(check.run(&client).await);
+                run_results.push(check.run(client, &ctx).await);
             }
             per_run.push(run_results);
         }
@@ -170,6 +295,11 @@ impl DiagnosticReport {
     /// Used when `--method` names a method that is not one of the built-in
     /// checks. The method is called with the caller-supplied `params`. There is
     /// no `getLatestLedger` check here, so ledger-health analysis is a no-op.
+    ///
+    /// A `runs` value of `0` is normalized to one real run: this API
+    /// returns a report and has no error channel for a zero run, so
+    /// returning an empty report that looks successful is not an option.
+    /// (The CLI differs: it rejects `--runs 0` as a usage error, exit 2.)
     pub async fn run_arbitrary_probe(
         url: &str,
         timeout: Duration,
@@ -191,7 +321,12 @@ impl DiagnosticReport {
     /// [`RpcClientConfig`].
     ///
     /// Same as [`run_arbitrary_probe`](Self::run_arbitrary_probe) but honors
-    /// the config's `user_agent` and `max_response_bytes` overrides.
+    /// the config's `user_agent` and `max_response_bytes` overrides. As with
+    /// [`run_arbitrary_probe`](Self::run_arbitrary_probe), a `runs` value
+    /// of `0` is normalized to one real run; the CLI rejects `--runs 0`
+    /// with exit 2 instead. The endpoint URL is validated before any
+    /// request is sent: a target that fails validation produces a
+    /// report in which both rows fail and no request is made.
     pub async fn run_arbitrary_probe_with_config(
         url: &str,
         config: RpcClientConfig,
@@ -200,27 +335,70 @@ impl DiagnosticReport {
         runs: usize,
     ) -> Self {
         // Guard against a false "success" on an empty report: a probe must run
-        // at least once. The CLI already clamps to [1, 10]; this keeps the
+        // at least once. The CLI rejects zero runs as a usage error; this keeps the
         // library API safe for any caller.
         let runs = runs.max(1);
         let endpoint = sanitize_url(url);
-        let timeout = config.timeout;
-        let user_agent = config.user_agent.clone();
-        let follow_redirects = config.follow_redirects;
-        let client = match RpcClient::new(url, config) {
+        let validated = match validate_url(
+            url,
+            &GuardOptions {
+                allow_private: config.allow_private,
+            },
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                // Endpoint failed validation: synthesize both rows from
+                // the error — no request is made, not even the
+                // connectivity probe.
+                let timestamp = chrono::Utc::now().to_rfc3339();
+                let checks: Vec<CheckResult> = vec![
+                    fail_result(
+                        "httpConnectivity",
+                        &endpoint,
+                        timestamp.clone(),
+                        &e,
+                        format!("Validate endpoint URL {endpoint}."),
+                    ),
+                    fail_result(
+                        method,
+                        &endpoint,
+                        timestamp,
+                        &e,
+                        format!("Validate endpoint URL {endpoint}."),
+                    ),
+                ];
+                let summary = summarize(&checks, 1);
+                return Self {
+                    tool_version: crate::VERSION.to_string(),
+                    endpoint,
+                    runs: 1,
+                    checks,
+                    summary,
+                };
+            }
+        };
+        let client = match RpcClient::from_validated(validated.clone(), config.clone()) {
             Ok(c) => c,
             Err(e) => {
                 let timestamp = chrono::Utc::now().to_rfc3339();
-                let mut checks: Vec<CheckResult> = vec![
-                    http_connectivity_check(url, timeout, &user_agent, follow_redirects).await,
+                let checks: Vec<CheckResult> = vec![
+                    fail_result(
+                        "httpConnectivity",
+                        &endpoint,
+                        timestamp.clone(),
+                        &e,
+                        format!("Build RpcClient for {endpoint}."),
+                    ),
+                    fail_result(
+                        method,
+                        &endpoint,
+                        timestamp,
+                        &e,
+                        format!("Build RpcClient for {endpoint}."),
+                    ),
                 ];
-                checks.push(fail_result(
-                    method,
-                    &endpoint,
-                    timestamp,
-                    &e,
-                    format!("Build RpcClient for {endpoint}."),
-                ));
                 let summary = summarize(&checks, 1);
                 return Self {
                     tool_version: crate::VERSION.to_string(),
@@ -234,13 +412,24 @@ impl DiagnosticReport {
 
         let mut per_run: Vec<Vec<CheckResult>> = Vec::with_capacity(runs);
         for _ in 0..runs {
-            let mut run_results =
-                vec![http_connectivity_check(url, timeout, &user_agent, follow_redirects).await];
+            let mut run_results = vec![
+                http_connectivity_check_with_validated(
+                    &validated,
+                    config.timeout,
+                    &config.user_agent,
+                    config.follow_redirects,
+                )
+                .await,
+            ];
             let probe = ArbitraryMethodCheck {
                 method_name: method.to_string(),
                 params: params.clone(),
             };
-            run_results.push(probe.run(&client).await);
+            // The probe ignores the context by design (it is a single
+            // user-specified call), but a fresh context per run keeps the
+            // call shape uniform with the built-in path.
+            let ctx = RunContext::new();
+            run_results.push(probe.run(&client, &ctx).await);
             per_run.push(run_results);
         }
 

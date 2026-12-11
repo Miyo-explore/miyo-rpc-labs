@@ -1,0 +1,13 @@
+# Changes to the malware scanner, its allowlist, the CI workflows,
+# CODEOWNERS itself, and .gitignore request maintainer review.
+# CODEOWNERS only names the requested reviewers; requiring their review
+# takes branch protection or a ruleset in repository settings, and
+# without that setting this file is advisory. The scanner that judges a
+# pull request runs from the base commit, so these files only take
+# effect after merge — review is what keeps that boundary meaningful.
+scripts/malware-scan.sh @naninu123
+scripts/malware-scan-allowlist.txt @naninu123
+scripts/test-malware-scan.sh @naninu123
+.github/CODEOWNERS @naninu123
+.github/workflows/** @naninu123
+.gitignore @naninu123

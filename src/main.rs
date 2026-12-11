@@ -97,6 +97,14 @@ fn run_check(args: CheckArgs) -> ExitCode {
         }
     }
 
+    // Reject --runs 0 before doing any network work: zero runs would
+    // execute nothing and report success, so it is a usage error like
+    // the other bounds (--timeout-secs 0 is rejected the same way).
+    if args.runs == 0 {
+        eprintln!("error: --runs must be greater than 0");
+        return ExitCode::from(2);
+    }
+
     // Validate --max-response-bytes before doing any network work.
     if let Some(max) = args.max_response_bytes {
         if max == 0 {
@@ -177,19 +185,19 @@ fn run_check(args: CheckArgs) -> ExitCode {
     // We need a tokio runtime for async HTTP calls.
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
     let timeout = Duration::from_secs(args.timeout_secs);
-    // Runs are clamped to [1, 10]; clamping down from above 10 is
-    // warned about on stderr instead of happening silently (audit F9).
+    // Runs above 10 are clamped with a warning on stderr instead of
+    // happening silently; zero was already rejected above.
     if args.runs > 10 {
         eprintln!(
             "warning: --runs {} exceeds the maximum of 10; clamped to 10.",
             args.runs
         );
     }
-    let runs = std::cmp::min(args.runs.max(1), 10) as usize;
+    let runs = std::cmp::min(args.runs, 10) as usize;
 
     // Build the client config from the CLI flags. Defaults are preserved
     // exactly when --user-agent / --max-response-bytes / --no-follow-redirects
-    // are absent.
+    // / --allow-private-endpoints are absent.
     let mut client_config = RpcClientConfig::new(timeout);
     if let Some(ua) = &args.user_agent {
         client_config = client_config.with_user_agent(ua.clone());
@@ -199,6 +207,9 @@ fn run_check(args: CheckArgs) -> ExitCode {
     }
     if args.no_follow_redirects {
         client_config = client_config.with_follow_redirects(false);
+    }
+    if args.allow_private_endpoints {
+        client_config = client_config.with_allow_private(true);
     }
 
     let ttl = contract_id.map(|id| miyo_rpc::TtlCheckConfig {
@@ -275,17 +286,41 @@ fn run_check(args: CheckArgs) -> ExitCode {
 }
 
 fn run_batch(args: BatchArgs) -> ExitCode {
+    // Reject --runs 0 before doing any network work: zero runs would
+    // execute nothing and report success, so it is a usage error like
+    // the other bounds.
+    if args.runs == 0 {
+        eprintln!("error: --runs must be greater than 0");
+        return ExitCode::from(2);
+    }
+
+    // A non-built-in --method names an arbitrary probe, which only
+    // `check` supports: in batch it would only filter the checks,
+    // silently skipping the requested probe and reporting the endpoint
+    // healthy. Reject it as a usage error before any network request
+    // is made. `httpConnectivity` is accepted: it is a built-in
+    // diagnostic check, not a JSON-RPC method, and filtering to it
+    // runs the connectivity probe for every endpoint.
+    if let Some(method) = &args.method {
+        if method != "httpConnectivity" && !miyo_rpc::is_builtin_method(method) {
+            eprintln!(
+                "error: --method '{method}' is not a built-in method. Arbitrary-method probing is supported only by 'check', not by 'batch'."
+            );
+            return ExitCode::from(2);
+        }
+    }
+
     // Validate --timeout-secs before doing any network work: a zero
     // timeout fails every check, so it is a usage error like the other
-    // bounds (audit F9, batch half — same guard as `run_check`).
+    // bounds (same guard as `run_check`).
     if args.timeout_secs == 0 {
         eprintln!("error: --timeout-secs must be greater than 0");
         return ExitCode::from(2);
     }
 
-    // Runs are clamped to [1, 10]; clamping down from above 10 is warned
-    // about on stderr instead of happening silently (audit F9, batch
-    // half — same warning as `run_check`).
+    // Runs above 10 are clamped with a warning on stderr instead of
+    // happening silently (same warning as `run_check`); zero was
+    // already rejected above.
     if args.runs > 10 {
         eprintln!(
             "warning: --runs {} exceeds the maximum of 10; clamped to 10.",
@@ -294,7 +329,7 @@ fn run_batch(args: BatchArgs) -> ExitCode {
     }
 
     // Read the endpoints file up front so a file error (missing,
-    // oversized — audit F5) is reported as a clear error with exit 2
+    // oversized) is reported as a clear error with exit 2
     // instead of silently producing an empty report.
     if let Err(e) = miyo_rpc::parse_endpoints_file(&args.file) {
         eprintln!("error: {e}");

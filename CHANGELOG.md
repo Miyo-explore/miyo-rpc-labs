@@ -24,6 +24,67 @@ This project ships **two decoupled version numbers**:
   Consumers MUST read `schema_version` and MUST ignore fields they do not
   recognize.
 
+## [Unreleased]
+
+### Added
+- Endpoint guard: every endpoint URL is validated before any request is
+  sent (`check`, `--compare`, and `batch`). The URL must be `http`/`https`
+  and resolve to a global address; loopback, private (RFC1918), link-local,
+  unique-local, multicast, CGNAT, reserved, and documentation targets are
+  rejected, including IPv4-mapped IPv6 forms and unusual IPv4 spellings
+  (hex, octal, integer, short form). Hostnames resolve fully and a single
+  non-global answer rejects the URL. Cloud metadata addresses
+  (`169.254.169.254`) are always rejected. A rejected endpoint produces a
+  report in which every check fails — no request is made, not even the
+  connectivity probe.
+- `--allow-private-endpoints` (`check` only): opts in to loopback, RFC1918,
+  and unique-local targets for local development. It never weakens the
+  redirect policy or the metadata block, and `batch` has no such opt-out.
+- `--no-follow-redirects` is now also available on `batch`.
+- DNS pinning: connections dial only the addresses the validation returned
+  for that endpoint; the hostname is never re-resolved afterwards and no
+  resolution is shared between endpoints or invocations. Runs of one
+  invocation reuse the validated addresses. The hostname is still sent
+  as the HTTP `Host` header (and, by client construction, as TLS SNI
+  for `https`; SNI itself has not been observed in a TLS test).
+- Redirect policy: redirects stay on the same host (a different port is
+  fine), never downgrade `https` to `http`, never change URL credentials,
+  and stop after 10 hops; a rejected hop fails with a distinct error
+  naming the reason. Applies to the JSON-RPC calls and to the
+  `httpConnectivity` probe. The server-controlled `Location` header is
+  sanitized before it enters a report.
+- The HTTP clients ignore proxy environment variables and connect directly
+  to the validated endpoint: a proxy would resolve the endpoint itself and
+  bypass the pinning above.
+- Malware scan CI now runs the scanner and allowlist from the trusted
+  base commit against the pull request tree (separate checkouts), so a
+  pull request cannot weaken the rules or grant itself exceptions; the
+  copies of the scanner and allowlist inside the inspected tree are
+  scanned as ordinary files. The scanner is fail-closed: enumeration
+  errors, empty scans, unreadable files, and binary files it cannot
+  inspect exit 2 instead of reporting clean, and allowlist matching is
+  exact field equality. Scanner tests with generated benign fixtures run
+  in CI, `CODEOWNERS` covers the scanner, allowlist, workflows, and
+  `.gitignore`, and `actions/checkout` is pinned by commit SHA.
+
+### Changed
+- A default `check` run now resolves the latest ledger, the network
+  identity, and each shared page (`getLedgers` / `getTransactions`)
+  once per run and reuses the result across checks: 20 requests per run
+  (19 JSON-RPC calls + the connectivity probe) become 12 (11 + the
+  probe). Check verdicts, details, and the JSON report shape are
+  unchanged; `--runs N` still re-resolves fresh on every run, and
+  filtered runs (`--method`) make exactly the calls they made before.
+- `RpcCheck::run` takes the per-run `RunContext` as a second argument,
+  alongside the client. The new `RunContext` (and its `SharedCall`
+  result type) are exported from `miyo_rpc::diagnostics`. This is a
+  breaking change for out-of-tree `RpcCheck` implementors; in-tree
+  checks are updated.
+- `RpcClientConfig` gains `allow_private` (default `false`) with a
+  `with_allow_private` builder; `http_connectivity_check` takes an
+  `allow_private` argument. Both are breaking changes for out-of-tree
+  callers; in-tree callers are updated.
+
 ## [0.7.0] - 2026-11-29
 
 ### Fixed
