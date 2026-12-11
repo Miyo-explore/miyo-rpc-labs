@@ -5,7 +5,7 @@ name: Release
 #
 # Default permissions are `contents: read` (least privilege); only the
 # release job escalates to `contents: write`. The build job also needs
-# `actions: write` for `actions/upload-artifact@v4`. The `dry_run` input
+# `actions: write` for `actions/upload-artifact@v6`. The `dry_run` input
 # (workflow_dispatch only) skips the GitHub Release step; ordinary tag
 # pushes always publish.
 on:
@@ -47,7 +47,7 @@ jobs:
           - os: windows-2022
             target: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -92,7 +92,7 @@ jobs:
             > "miyo-rpc-v${TAG}-${{ matrix.target }}.tar.gz.sha256")
 
       - name: Upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ${{ matrix.target }}
           path: dist/*
@@ -112,11 +112,11 @@ jobs:
     steps:
       # The release job needs the repo (CHANGELOG.md + scripts/) to build the
       # release notes; artifacts only carry the built binaries.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: artifacts
           merge-multiple: true
@@ -135,7 +135,7 @@ jobs:
           echo "release notes lines: $(wc -l < release-notes.md)"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           body_path: release-notes.md
           files: |
