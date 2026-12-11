@@ -197,7 +197,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
 
     // Build the client config from the CLI flags. Defaults are preserved
     // exactly when --user-agent / --max-response-bytes / --no-follow-redirects
-    // are absent.
+    // / --allow-private-endpoints are absent.
     let mut client_config = RpcClientConfig::new(timeout);
     if let Some(ua) = &args.user_agent {
         client_config = client_config.with_user_agent(ua.clone());
@@ -207,6 +207,9 @@ fn run_check(args: CheckArgs) -> ExitCode {
     }
     if args.no_follow_redirects {
         client_config = client_config.with_follow_redirects(false);
+    }
+    if args.allow_private_endpoints {
+        client_config = client_config.with_allow_private(true);
     }
 
     let ttl = contract_id.map(|id| miyo_rpc::TtlCheckConfig {

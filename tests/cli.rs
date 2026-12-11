@@ -252,6 +252,7 @@ fn test_check_runs_above_max_warns_and_clamps_to_ten() {
     let output = Command::new(BIN)
         .args([
             "check",
+            "--allow-private-endpoints",
             "--url",
             "http://127.0.0.1:1",
             "--method",
@@ -358,7 +359,14 @@ fn test_check_follows_redirects_by_default() {
     let server = redirect_mock_server();
     let url = server.url();
     let output = Command::new(BIN)
-        .args(["check", "--url", &url, "--method", "getHealth"])
+        .args([
+            "check",
+            "--allow-private-endpoints",
+            "--url",
+            &url,
+            "--method",
+            "getHealth",
+        ])
         .output()
         .expect("failed to execute miyo-rpc check");
     assert!(
@@ -380,6 +388,7 @@ fn test_check_no_follow_redirects_reports_302() {
     let output = Command::new(BIN)
         .args([
             "check",
+            "--allow-private-endpoints",
             "--url",
             &url,
             "--method",
@@ -440,7 +449,14 @@ fn test_check_method_get_events() {
     let server = get_events_mock_server();
     let url = server.url();
     let output = Command::new(BIN)
-        .args(["check", "--url", &url, "--method", "getEvents"])
+        .args([
+            "check",
+            "--allow-private-endpoints",
+            "--url",
+            &url,
+            "--method",
+            "getEvents",
+        ])
         .output()
         .expect("failed to execute miyo-rpc check");
     assert!(
@@ -487,7 +503,14 @@ fn test_check_method_get_ledger_entries() {
     let server = get_ledger_entries_mock_server();
     let url = server.url();
     let output = Command::new(BIN)
-        .args(["check", "--url", &url, "--method", "getLedgerEntries"])
+        .args([
+            "check",
+            "--allow-private-endpoints",
+            "--url",
+            &url,
+            "--method",
+            "getLedgerEntries",
+        ])
         .output()
         .expect("failed to execute miyo-rpc check");
     assert!(
@@ -544,7 +567,14 @@ fn test_check_method_get_ledgers() {
     let server = get_ledgers_mock_server();
     let url = server.url();
     let output = Command::new(BIN)
-        .args(["check", "--url", &url, "--method", "getLedgers"])
+        .args([
+            "check",
+            "--allow-private-endpoints",
+            "--url",
+            &url,
+            "--method",
+            "getLedgers",
+        ])
         .output()
         .expect("failed to execute miyo-rpc check");
     assert!(
@@ -601,7 +631,14 @@ fn test_check_method_get_transactions() {
     let server = get_transactions_mock_server();
     let url = server.url();
     let output = Command::new(BIN)
-        .args(["check", "--url", &url, "--method", "getTransactions"])
+        .args([
+            "check",
+            "--allow-private-endpoints",
+            "--url",
+            &url,
+            "--method",
+            "getTransactions",
+        ])
         .output()
         .expect("failed to execute miyo-rpc check");
     assert!(
@@ -649,8 +686,10 @@ fn write_endpoints_file(name: &str, content: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn test_batch_output_human_is_not_json() {
-    // #14: `--output human` must produce human-readable output, not JSON.
+fn test_batch_loopback_endpoint_rejected_human() {
+    // Batch has no private-endpoint opt-out: a loopback endpoint is an
+    // invalid entry (exit 2) and the human output still renders the
+    // aggregate summary instead of JSON.
     let server = healthy_batch_mock_server();
     let path = write_endpoints_file("miyo_batch_cli_human.txt", &format!("{}\n", server.url()));
     let output = Command::new(BIN)
@@ -666,16 +705,21 @@ fn test_batch_output_human_is_not_json() {
         .output()
         .expect("failed to execute miyo-rpc batch");
     let _ = std::fs::remove_file(&path);
-    assert!(
-        output.status.success(),
-        "batch with a healthy endpoint should exit 0, got {:?}: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "batch with a loopback endpoint should exit 2, got {:?}: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("[PASS]"),
-        "human output should mark the endpoint PASS, got: {stdout}"
+        stdout.contains("[INVALID]"),
+        "human output should mark the endpoint INVALID, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("loopback"),
+        "human output should name the rejection reason, got: {stdout}"
     );
     assert!(
         stdout.contains("Summary:"),
@@ -688,8 +732,10 @@ fn test_batch_output_human_is_not_json() {
 }
 
 #[test]
-fn test_batch_output_json_is_json() {
-    // #14: `--output json` must keep producing the aggregate JSON document.
+fn test_batch_loopback_endpoint_rejected_json() {
+    // Batch has no private-endpoint opt-out: a loopback endpoint is an
+    // invalid entry (exit 2) and the JSON document still carries
+    // schema_version 1.0 with the rejection counted.
     let server = healthy_batch_mock_server();
     let path = write_endpoints_file("miyo_batch_cli_json.txt", &format!("{}\n", server.url()));
     let output = Command::new(BIN)
@@ -705,9 +751,10 @@ fn test_batch_output_json_is_json() {
         .output()
         .expect("failed to execute miyo-rpc batch");
     let _ = std::fs::remove_file(&path);
-    assert!(
-        output.status.success(),
-        "batch with a healthy endpoint should exit 0, got {:?}: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "batch with a loopback endpoint should exit 2, got {:?}: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout)
     );
@@ -724,16 +771,26 @@ fn test_batch_output_json_is_json() {
             .get("summary")
             .and_then(|s| s.get("exit_code"))
             .and_then(|v| v.as_u64()),
-        Some(0),
-        "healthy batch must report exit_code 0"
+        Some(2),
+        "rejected batch must report exit_code 2"
+    );
+    assert_eq!(
+        parsed
+            .get("summary")
+            .and_then(|s| s.get("invalid"))
+            .and_then(|v| v.as_u64()),
+        Some(1),
+        "loopback endpoint must count as invalid"
     );
 }
 
 #[test]
 fn test_batch_timeout_secs_flag_accepted() {
-    // #15: `--timeout-secs` must parse on `batch`. The loopback URL refuses
-    // the connection immediately, so the run fails with code 1 (failed
-    // checks) — never code 2 — and no live endpoint is contacted.
+    // #15: `--timeout-secs` must parse on `batch` — the batch runs and
+    // reports its summary instead of failing with a clap usage error.
+    // The loopback line is invalid (no private-endpoint opt-out in
+    // batch), so the run exits 2 for the invalid endpoint, not for
+    // the flag.
     let path = write_endpoints_file("miyo_batch_cli_timeout.txt", "http://127.0.0.1:1\n");
     let output = Command::new(BIN)
         .args([
@@ -750,8 +807,18 @@ fn test_batch_timeout_secs_flag_accepted() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "--timeout-secs should be accepted (exit 1 from failed checks, not 2)"
+        Some(2),
+        "--timeout-secs should be accepted (exit 2 from the invalid endpoint, not a usage error)"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("unexpected argument"),
+        "stderr must not report a clap error, got: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Summary:"),
+        "batch should still report its summary, got: {stdout}"
     );
 }
 
@@ -787,11 +854,12 @@ fn test_batch_timeout_secs_zero_rejected() {
 
 #[test]
 fn test_batch_runs_above_max_warns_and_clamps_to_ten() {
-    // Audit F9, batch half: --runs above the 10-run maximum is clamped
-    // to 10 with a warning on stderr instead of happening silently.
-    // The loopback URL refuses the connection immediately, so the run
-    // fails with code 1 (failed checks) — never code 2 — and the JSON
-    // report must show the effective run count actually executed.
+    // --runs above the 10-run maximum is clamped to 10 with a warning
+    // on stderr instead of happening silently.
+    // The loopback line is invalid (no private-endpoint opt-out in
+    // batch), so the run exits 2 — never 1 — and no run is executed.
+    // The JSON `"runs": 10` below only shows that the summary echoes
+    // the clamped requested value; it does not prove ten runs ran.
     let path = write_endpoints_file("miyo_batch_cli_runs99.txt", "http://127.0.0.1:1\n");
     let output = Command::new(BIN)
         .args([
@@ -810,8 +878,8 @@ fn test_batch_runs_above_max_warns_and_clamps_to_ten() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "clamped --runs run should exit 1 (failed checks), got {:?}",
+        Some(2),
+        "clamped --runs run should exit 2 (invalid endpoint), got {:?}",
         output.status.code()
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -822,7 +890,7 @@ fn test_batch_runs_above_max_warns_and_clamps_to_ten() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("\"runs\": 10"),
-        "JSON report must show the clamped run count, got: {stdout}"
+        "JSON report must echo the clamped requested run count, got: {stdout}"
     );
 }
 
@@ -889,6 +957,7 @@ fn test_warn_only_run_exits_zero() {
     let output = Command::new(BIN)
         .args([
             "check",
+            "--allow-private-endpoints",
             "--url",
             &url,
             "--method",
@@ -1177,15 +1246,14 @@ fn test_batch_unknown_method_rejected() {
 // ────────────────────────────
 
 #[test]
-fn test_batch_method_http_connectivity_accepted() {
-    // `httpConnectivity` is a built-in diagnostic check, not an
-    // arbitrary JSON-RPC method, so batch must accept it: the
-    // connectivity probe runs for every endpoint and a reachable
-    // endpoint exits 0. Only the GET probe runs (every JSON-RPC check
-    // is skipped), so the mock only needs to answer GET.
+fn test_batch_method_http_connectivity_loopback_rejected() {
+    // `httpConnectivity` is a built-in diagnostic check, so batch
+    // accepts it as a filter — but the filter does not exempt the
+    // endpoint from the guard: a loopback line is invalid (exit 2)
+    // and neither the GET probe nor any POST runs.
     let mut server = mockito::Server::new();
     let url = server.url();
-    let get = server.mock("GET", "/").with_status(200).expect(1).create();
+    let get = server.mock("GET", "/").with_status(200).expect(0).create();
     let post = server.mock("POST", "/").expect(0).create();
     let path = write_endpoints_file("miyo_batch_cli_httpconn.txt", &format!("{url}\n"));
     let output = Command::new(BIN)
@@ -1199,25 +1267,82 @@ fn test_batch_method_http_connectivity_accepted() {
         .output()
         .expect("failed to execute miyo-rpc batch");
     let _ = std::fs::remove_file(&path);
-    assert!(
-        output.status.success(),
-        "batch --method httpConnectivity should exit 0 on a reachable endpoint, got {:?}: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "batch --method httpConnectivity should exit 2 on a loopback endpoint, got {:?}: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("[PASS]"),
-        "endpoint should be marked PASS, got: {stdout}"
+        stdout.contains("[INVALID]"),
+        "endpoint should be marked INVALID, got: {stdout}"
     );
     assert!(
-        stdout.contains("1 passed, 0 failed"),
-        "the connectivity check should pass with no failures, got: {stdout}"
-    );
-    assert!(
-        stdout.contains("1 healthy"),
-        "endpoint should count as healthy, got: {stdout}"
+        stdout.contains("0 valid, 1 invalid"),
+        "summary should count the rejection, got: {stdout}"
     );
     get.assert();
     post.assert();
+}
+
+// ────────────────────────────
+// URL guard: opt-in and batch flags
+// ────────────────────────────
+
+#[test]
+fn test_check_loopback_rejected_without_opt_in() {
+    // Without --allow-private-endpoints a loopback URL fails validation
+    // before any request: every check fails (exit 1, never 2) and the
+    // report names the loopback rejection.
+    let output = Command::new(BIN)
+        .args([
+            "check",
+            "--url",
+            "http://127.0.0.1:1",
+            "--method",
+            "getHealth",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc check");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "rejected loopback should fail the checks with exit 1, got {:?}",
+        output.status.code()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("loopback"),
+        "output should name the loopback rejection, got: {stdout}"
+    );
+}
+
+#[test]
+fn test_check_help_lists_allow_private_endpoints() {
+    let output = Command::new(BIN)
+        .args(["check", "--help"])
+        .output()
+        .expect("failed to run check --help");
+    assert!(output.status.success(), "check --help should succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--allow-private-endpoints"),
+        "check --help should list --allow-private-endpoints, got: {stdout}"
+    );
+}
+
+#[test]
+fn test_batch_help_lists_no_follow_redirects() {
+    let output = Command::new(BIN)
+        .args(["batch", "--help"])
+        .output()
+        .expect("failed to run batch --help");
+    assert!(output.status.success(), "batch --help should succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--no-follow-redirects"),
+        "batch --help should list --no-follow-redirects, got: {stdout}"
+    );
 }

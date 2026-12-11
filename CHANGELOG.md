@@ -26,6 +26,37 @@ This project ships **two decoupled version numbers**:
 
 ## [Unreleased]
 
+### Added
+- Endpoint guard: every endpoint URL is validated before any request is
+  sent (`check`, `--compare`, and `batch`). The URL must be `http`/`https`
+  and resolve to a global address; loopback, private (RFC1918), link-local,
+  unique-local, multicast, CGNAT, reserved, and documentation targets are
+  rejected, including IPv4-mapped IPv6 forms and unusual IPv4 spellings
+  (hex, octal, integer, short form). Hostnames resolve fully and a single
+  non-global answer rejects the URL. Cloud metadata addresses
+  (`169.254.169.254`) are always rejected. A rejected endpoint produces a
+  report in which every check fails — no request is made, not even the
+  connectivity probe.
+- `--allow-private-endpoints` (`check` only): opts in to loopback, RFC1918,
+  and unique-local targets for local development. It never weakens the
+  redirect policy or the metadata block, and `batch` has no such opt-out.
+- `--no-follow-redirects` is now also available on `batch`.
+- DNS pinning: connections dial only the addresses the validation returned
+  for that endpoint; the hostname is never re-resolved afterwards and no
+  resolution is shared between endpoints or invocations. Runs of one
+  invocation reuse the validated addresses. The hostname is still sent
+  as the HTTP `Host` header (and, by client construction, as TLS SNI
+  for `https`; SNI itself has not been observed in a TLS test).
+- Redirect policy: redirects stay on the same host (a different port is
+  fine), never downgrade `https` to `http`, never change URL credentials,
+  and stop after 10 hops; a rejected hop fails with a distinct error
+  naming the reason. Applies to the JSON-RPC calls and to the
+  `httpConnectivity` probe. The server-controlled `Location` header is
+  sanitized before it enters a report.
+- The HTTP clients ignore proxy environment variables and connect directly
+  to the validated endpoint: a proxy would resolve the endpoint itself and
+  bypass the pinning above.
+
 ### Changed
 - A default `check` run now resolves the latest ledger, the network
   identity, and each shared page (`getLedgers` / `getTransactions`)
@@ -39,6 +70,10 @@ This project ships **two decoupled version numbers**:
   result type) are exported from `miyo_rpc::diagnostics`. This is a
   breaking change for out-of-tree `RpcCheck` implementors; in-tree
   checks are updated.
+- `RpcClientConfig` gains `allow_private` (default `false`) with a
+  `with_allow_private` builder; `http_connectivity_check` takes an
+  `allow_private` argument. Both are breaking changes for out-of-tree
+  callers; in-tree callers are updated.
 
 ## [0.7.0] - 2026-11-29
 

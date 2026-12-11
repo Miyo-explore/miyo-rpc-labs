@@ -127,8 +127,14 @@ validation without a `passphrase` is likewise a `Fail` without an
   the command again yourself.
 - `--no-follow-redirects` applies to the JSON-RPC method checks and to the
   `httpConnectivity` probe: with the flag set, a 3xx response is reported as
-  a redirect failure (with the `Location` in `details`) instead of being
-  followed to a different host.
+  a redirect failure (with the `Location` in `details`, sanitized) instead of
+  being followed to a different host. Redirects that are followed stay on
+  the same host (a different port is fine), never downgrade `https` to
+  `http`, and stop after 10 hops — see [Usage](usage.md) for the full
+  endpoint-guard rules. The endpoint URL itself is validated before any
+  request is sent: a non-public target (loopback, private, link-local, …)
+  fails every check, and the connectivity probe is synthesized from the
+  same error rather than running a request against the rejected URL.
 - Five built-in methods take no parameters. `getEvents` derives its own
   `startLedger` from `getLatestLedger` (the latest ledger, always inside the
   retention window) and fetches a single page of 10 events with no filters;

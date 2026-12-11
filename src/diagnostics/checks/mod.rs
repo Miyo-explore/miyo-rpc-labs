@@ -15,6 +15,7 @@ pub mod ttl;
 
 pub use arbitrary::ArbitraryMethodCheck;
 pub use connectivity::http_connectivity_check;
+pub(crate) use connectivity::http_connectivity_check_with_validated;
 pub use events::{GetEventsCheck, GET_EVENTS_PAGE_LIMIT};
 pub use fee_stats::GetFeeStatsCheck;
 pub use ledger_entries::{GetLedgerEntriesCheck, GET_LEDGER_ENTRIES_PROBE_KEY};

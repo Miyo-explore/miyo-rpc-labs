@@ -4,6 +4,10 @@
 //! error message or log. The client never embeds credentials in error text.
 
 use crate::error::{MiyoError, Result};
+use crate::url_guard::{
+    redirect_policy, redirect_rejection_reason, validate_url_sync, GuardOptions, PinnedResolver,
+    ValidatedEndpoint,
+};
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::de::DeserializeOwned;
@@ -23,6 +27,11 @@ pub struct RpcClientConfig {
     /// Maximum response body size in bytes. Responses exceeding this are
     /// rejected as errors rather than buffered into memory.
     pub max_response_bytes: usize,
+    /// Whether loopback, private (RFC1918), and unique-local (ULA)
+    /// endpoint targets are allowed. Default: false — such targets are
+    /// rejected before any request is made. Cloud metadata addresses
+    /// stay blocked even when this is `true`.
+    pub allow_private: bool,
 }
 
 /// Default maximum response body size: 10 MiB.
@@ -58,6 +67,7 @@ impl Default for RpcClientConfig {
             follow_redirects: true,
             user_agent: format!("miyo-rpc/{}", crate::VERSION),
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            allow_private: false,
         }
     }
 }
@@ -95,6 +105,19 @@ impl RpcClientConfig {
         self.follow_redirects = follow_redirects;
         self
     }
+
+    /// Allow loopback, private (RFC1918), and unique-local (ULA)
+    /// endpoint targets, for local development against a nearby RPC
+    /// endpoint.
+    ///
+    /// The default (`false`) is unchanged when this is not called.
+    /// Cloud metadata addresses stay blocked even with this enabled,
+    /// and the redirect policy is unchanged (same-host only, no https
+    /// downgrade).
+    pub fn with_allow_private(mut self, allow_private: bool) -> Self {
+        self.allow_private = allow_private;
+        self
+    }
 }
 
 /// A minimal JSON-RPC 2.0 client that talks to Stellar RPC endpoints.
@@ -120,32 +143,62 @@ pub struct HttpResponseInfo {
 
 impl RpcClient {
     /// Create a new client for the given endpoint URL.
+    ///
+    /// The URL is validated before anything is built or sent: the scheme
+    /// must be http/https and the host must resolve to a global address
+    /// (loopback, private, link-local, and other non-global targets are
+    /// rejected unless the config allows private endpoints — cloud
+    /// metadata addresses are never allowed). Connections dial only the
+    /// addresses the validation returned, and redirects stay on the
+    /// same host.
+    ///
+    /// For a domain host this performs one blocking system DNS lookup.
+    /// Async callers that already validated the URL should build from
+    /// the validated value with [`RpcClient::from_validated`] instead.
     pub fn new(url: &str, config: RpcClientConfig) -> Result<Self> {
-        // Validate the URL scheme and structure.
-        let parsed = url::Url::parse(url)
-            .map_err(|e| MiyoError::InvalidUrl(format!("failed to parse URL: {e}")))?;
+        let validated = validate_url_sync(
+            url,
+            &GuardOptions {
+                allow_private: config.allow_private,
+            },
+        )?;
+        Self::from_validated(validated, config)
+    }
 
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(MiyoError::InvalidUrl(format!(
-                "unsupported URL scheme '{}'; only http and https are supported",
-                parsed.scheme()
-            )));
-        }
+    /// Create a client from an already-validated endpoint (see
+    /// [`crate::url_guard::validate_url`]). No DNS lookup is performed
+    /// here: the client dials exactly the validated addresses.
+    pub(crate) fn from_validated(
+        validated: ValidatedEndpoint,
+        config: RpcClientConfig,
+    ) -> Result<Self> {
+        let policy = if config.follow_redirects {
+            redirect_policy(
+                &validated.url,
+                &GuardOptions {
+                    allow_private: validated.allow_private,
+                },
+            )
+        } else {
+            reqwest::redirect::Policy::none()
+        };
 
         let client = Client::builder()
             .timeout(config.timeout)
-            .redirect(if config.follow_redirects {
-                reqwest::redirect::Policy::default()
-            } else {
-                reqwest::redirect::Policy::none()
-            })
+            .redirect(policy)
+            .dns_resolver(PinnedResolver::new(&validated))
+            // No proxy: a proxy would resolve the endpoint itself and
+            // dial it, bypassing the pinned resolver (and the redirect
+            // policy's host checks) entirely. The tool connects directly
+            // to the endpoint it validated.
+            .no_proxy()
             .user_agent(&config.user_agent)
             .build()
             .map_err(|e| MiyoError::Network(format!("failed to build HTTP client: {e}")))?;
 
         Ok(Self {
             http: client,
-            url: url.to_string(),
+            url: validated.original,
             config,
             next_request_id: AtomicU64::new(1),
         })
@@ -190,6 +243,17 @@ impl RpcClient {
         let mut response = match response {
             Ok(r) => r,
             Err(e) if e.is_timeout() => return Err(MiyoError::Timeout(self.config.timeout)),
+            Err(e) if e.is_redirect() => {
+                // The redirect policy refused a hop (cross-host,
+                // downgrade, hop budget, blocked target): surface the
+                // policy's reason instead of a generic "request failed".
+                // The endpoint is sanitized first, as above.
+                let endpoint = crate::output::sanitize_url(&self.url);
+                let detail = redirect_rejection_reason(&e)
+                    .map(|reason| format!("redirect rejected for {endpoint}: {reason}"))
+                    .unwrap_or_else(|| format!("redirect failed for {endpoint}"));
+                return Err(MiyoError::Network(detail));
+            }
             Err(e) => {
                 // Redact the endpoint URL before embedding it in an error
                 // message — reqwest's Display output may include the raw URL
@@ -388,5 +452,59 @@ impl RpcClient {
         })?;
 
         Ok((info, typed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client built from a validated endpoint dials the validated
+    /// addresses and never re-resolves: the hostname here cannot be
+    /// resolved by the system resolver at all, so both calls can only
+    /// reach the mock through the pinned resolver — and the mock
+    /// asserts the original hostname is still sent as the `Host`
+    /// header.
+    #[tokio::test]
+    async fn pinned_client_dials_validated_addresses_only() {
+        let mut server = mockito::Server::new_async().await;
+        let port = server.socket_address().port();
+        let mock = server
+            .mock("POST", "/")
+            .match_header("host", format!("pinned.test:{port}").as_str())
+            .expect(2)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(|req: &mockito::Request| {
+                let req_id = req
+                    .body()
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                    .and_then(|v| v.get("id").cloned())
+                    .unwrap_or(serde_json::Value::from(1));
+                serde_json::to_vec(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "status": "healthy" }
+                }))
+                .expect("valid JSON")
+            })
+            .create_async()
+            .await;
+
+        let validated = ValidatedEndpoint {
+            url: url::Url::parse(&format!("http://pinned.test:{port}/")).expect("valid URL"),
+            original: format!("http://pinned.test:{port}/"),
+            host: "pinned.test".to_string(),
+            addresses: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1))],
+            allow_private: true,
+        };
+        let config = RpcClientConfig::new(Duration::from_secs(5)).with_allow_private(true);
+        let client = RpcClient::from_validated(validated, config).expect("client builds");
+        for _ in 0..2 {
+            let result = client.call::<serde_json::Value>("getHealth", None).await;
+            assert!(result.is_ok(), "pinned call must succeed: {result:?}");
+        }
+        mock.assert_async().await;
     }
 }

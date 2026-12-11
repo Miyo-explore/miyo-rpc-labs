@@ -41,6 +41,12 @@ fn echo_id_body(template: Value) -> impl Fn(&mockito::Request) -> Vec<u8> {
     }
 }
 
+/// Client config for tests: mockito binds loopback, so tests opt in to
+/// private endpoints. Production defaults stay strict (no opt-in).
+fn test_config(timeout: Duration) -> RpcClientConfig {
+    RpcClientConfig::new(timeout).with_allow_private(true)
+}
+
 // ────────────────────────────
 // Async tests via RpcClient (direct call)
 // ────────────────────────────
@@ -69,7 +75,7 @@ async fn test_get_health_success() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -99,7 +105,7 @@ async fn test_http_500_error() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -129,8 +135,13 @@ async fn test_http_500_failure_carries_http_status() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getHealth");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -168,7 +179,7 @@ async fn test_http_404_error() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -197,7 +208,7 @@ async fn test_json_rpc_error_method_not_found() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("nonexistentMethod", None).await;
@@ -229,7 +240,7 @@ async fn test_invalid_json() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -258,7 +269,7 @@ async fn test_missing_result_field() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -294,7 +305,7 @@ async fn test_type_mismatch_in_result() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     // Value accepts anything — so the call succeeds.
@@ -318,7 +329,7 @@ async fn test_type_mismatch_in_result() {
 /// Test connection failure (server not running).
 #[tokio::test]
 async fn test_connection_failure() {
-    let config = RpcClientConfig::new(Duration::from_millis(100));
+    let config = test_config(Duration::from_millis(100));
     let client = RpcClient::new("http://127.0.0.1:1", config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -358,7 +369,7 @@ async fn test_http_error_body_truncation_multibyte_boundary() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     // Reaching this assertion at all proves the client did not panic.
@@ -397,7 +408,7 @@ async fn test_http_error_body_truncation_four_byte_char() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let err = client
@@ -436,7 +447,7 @@ async fn test_json_rpc_error_data_truncation_multibyte_boundary() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let err = client
@@ -782,7 +793,9 @@ async fn test_report_all_success() {
         })))
         .create();
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     // Should have httpConnectivity + 12 method checks = 13 total
     assert_eq!(report.checks.len(), 13);
@@ -971,7 +984,9 @@ async fn test_report_all_json_rpc_errors() {
         })))
         .create();
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     // 12 RPC method checks should all be Fail (getEvents, getLedgers,
     // retentionWindow, getTransactions, getTransaction, and
@@ -1015,8 +1030,13 @@ async fn test_report_method_filter() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
 
     // getHealth should pass, others should be skipped
     let health_check = report.checks.iter().find(|c| c.name == "getHealth");
@@ -1053,8 +1073,13 @@ async fn test_json_output_format() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let json_output = miyo_rpc::output::format_json(&report).expect("JSON serialization");
     let parsed: serde_json::Value = serde_json::from_str(&json_output).expect("valid JSON");
 
@@ -1095,8 +1120,13 @@ async fn test_human_output_format() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let human_output = miyo_rpc::output::format_human(&report);
 
     assert!(
@@ -1118,8 +1148,13 @@ async fn test_human_output_format() {
 /// Test report with a connection failure (unreachable port).
 #[tokio::test]
 async fn test_report_connection_failure() {
-    let report =
-        DiagnosticReport::run_all("http://127.0.0.1:1", Duration::from_millis(200), None, 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        "http://127.0.0.1:1",
+        test_config(Duration::from_millis(200)),
+        None,
+        1,
+    )
+    .await;
 
     let http_check = report.checks.iter().find(|c| c.name == "httpConnectivity");
     assert!(http_check.is_some());
@@ -1155,7 +1190,13 @@ async fn test_invalid_url_scheme() {
 #[tokio::test]
 async fn test_output_never_leaks_secrets() {
     let url_with_secret = "https://example.com/rpc?key=supersecretvalue&token=topsecret";
-    let report = DiagnosticReport::run_all(url_with_secret, Duration::from_secs(5), None, 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        url_with_secret,
+        test_config(Duration::from_secs(5)),
+        None,
+        1,
+    )
+    .await;
 
     let human = miyo_rpc::output::format_human(&report);
     assert!(
@@ -1321,7 +1362,7 @@ async fn test_sanitize_url_malformed_ipv6_with_credentials() {
 #[tokio::test]
 async fn test_network_error_redacts_url() {
     // Network errors must not leak the raw URL (which may carry credentials).
-    let config = miyo_rpc::RpcClientConfig::new(Duration::from_millis(100));
+    let config = test_config(Duration::from_millis(100));
     let client = miyo_rpc::RpcClient::new("http://user:secret123@127.0.0.1:1", config)
         .expect("should create client");
 
@@ -1365,7 +1406,7 @@ async fn test_oversized_response_rejected() {
         .with_body(body)
         .create();
 
-    let mut config = miyo_rpc::RpcClientConfig::new(Duration::from_secs(5));
+    let mut config = test_config(Duration::from_secs(5));
     config.max_response_bytes = 50; // 50-byte limit to force rejection
     let client = miyo_rpc::RpcClient::new(&url, config).expect("should create client");
 
@@ -1407,7 +1448,7 @@ async fn test_oversized_http_error_body_rejected() {
         .with_body(big_body)
         .create();
 
-    let mut config = miyo_rpc::RpcClientConfig::new(Duration::from_secs(5));
+    let mut config = test_config(Duration::from_secs(5));
     config.max_response_bytes = 50;
     let client = miyo_rpc::RpcClient::new(&url, config).expect("should create client");
 
@@ -1446,6 +1487,10 @@ fn test_rpc_client_config_defaults_and_builders() {
         "default response cap must stay 10 MiB"
     );
     assert!(default.follow_redirects);
+    assert!(
+        !default.allow_private,
+        "private endpoints must stay rejected by default"
+    );
 
     let custom = RpcClientConfig::new(Duration::from_secs(5))
         .with_user_agent("custom/1.0")
@@ -1455,6 +1500,10 @@ fn test_rpc_client_config_defaults_and_builders() {
     // The builders touch only their own field.
     assert_eq!(custom.timeout, Duration::from_secs(5));
     assert!(custom.follow_redirects);
+    assert!(
+        !custom.allow_private,
+        "builders must not flip allow_private"
+    );
 
     let no_redirects = RpcClientConfig::new(Duration::from_secs(5)).with_follow_redirects(false);
     assert!(!no_redirects.follow_redirects);
@@ -1500,7 +1549,7 @@ async fn test_redirect_followed_by_default() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&server.url(), config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -1540,7 +1589,7 @@ async fn test_redirect_not_followed_with_policy_none() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5)).with_follow_redirects(false);
+    let config = test_config(Duration::from_secs(5)).with_follow_redirects(false);
     let client = RpcClient::new(&server.url(), config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -1580,6 +1629,7 @@ async fn test_http_connectivity_follows_redirect_by_default() {
         Duration::from_secs(5),
         "miyo-rpc/test",
         true,
+        true,
     )
     .await;
 
@@ -1616,6 +1666,7 @@ async fn test_http_connectivity_redirect_not_followed() {
         Duration::from_secs(5),
         "miyo-rpc/test",
         false,
+        true,
     )
     .await;
 
@@ -1655,7 +1706,7 @@ async fn test_default_user_agent_sent_on_wire() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -1682,7 +1733,7 @@ async fn test_custom_user_agent_sent_on_wire() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5)).with_user_agent("custom/1.0");
+    let config = test_config(Duration::from_secs(5)).with_user_agent("custom/1.0");
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let result = client.call::<Value>("getHealth", None).await;
@@ -1726,7 +1777,7 @@ async fn test_report_with_custom_user_agent() {
         })))
         .create();
 
-    let config = RpcClientConfig::new(Duration::from_secs(5)).with_user_agent("custom/1.0");
+    let config = test_config(Duration::from_secs(5)).with_user_agent("custom/1.0");
     let report = DiagnosticReport::run_all_with_config(&url, config, Some("getHealth"), 1).await;
 
     let health_check = report
@@ -1778,7 +1829,7 @@ async fn test_report_max_response_bytes_rejects_oversized() {
         .with_body(body)
         .create();
 
-    let config = RpcClientConfig::new(Duration::from_secs(5)).with_max_response_bytes(50);
+    let config = test_config(Duration::from_secs(5)).with_max_response_bytes(50);
     let report = DiagnosticReport::run_all_with_config(&url, config, Some("getHealth"), 1).await;
 
     let health_check = report
@@ -1819,9 +1870,13 @@ async fn test_multi_run_aggregates_latency() {
         .with_body_from_request(echo_id_body(json!({"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}})))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&server.url(), Duration::from_secs(5), Some("getHealth"), 3)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &server.url(),
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        3,
+    )
+    .await;
 
     assert_eq!(report.runs, 3);
     assert_eq!(report.summary.total_runs, 3);
@@ -1863,9 +1918,13 @@ async fn test_single_run_skips_latency_stats() {
         .with_body_from_request(echo_id_body(json!({"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}})))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&server.url(), Duration::from_secs(5), Some("getHealth"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &server.url(),
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
 
     assert_eq!(report.runs, 1);
     let health = report
@@ -1888,8 +1947,13 @@ async fn test_single_run_skips_latency_stats() {
 /// `runs` times and reports the completed count honestly.
 #[tokio::test]
 async fn test_multiple_runs_on_connection_failure() {
-    let report =
-        DiagnosticReport::run_all("http://127.0.0.1:1", Duration::from_millis(100), None, 5).await;
+    let report = DiagnosticReport::run_all_with_config(
+        "http://127.0.0.1:1",
+        test_config(Duration::from_millis(100)),
+        None,
+        5,
+    )
+    .await;
 
     assert_eq!(report.runs, 5);
     assert_eq!(report.summary.total_runs, 5);
@@ -1907,9 +1971,13 @@ async fn test_multiple_runs_on_connection_failure() {
 /// attempt), not the user-requested count.
 #[tokio::test]
 async fn test_client_init_failure_reports_one_run() {
-    let report =
-        DiagnosticReport::run_all("ftp://example.com/rpc", Duration::from_millis(100), None, 3)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        "ftp://example.com/rpc",
+        test_config(Duration::from_millis(100)),
+        None,
+        3,
+    )
+    .await;
 
     assert_eq!(report.runs, 1);
     assert_eq!(report.summary.total_runs, 1);
@@ -1925,9 +1993,9 @@ async fn test_client_init_failure_reports_one_run() {
 /// invalid URL reports 12 Skip + 1 Fail, not 13 Fail.
 #[tokio::test]
 async fn test_client_init_failure_applies_method_filter() {
-    let report = DiagnosticReport::run_all(
+    let report = DiagnosticReport::run_all_with_config(
         "ftp://example.com/rpc",
-        Duration::from_millis(100),
+        test_config(Duration::from_millis(100)),
         Some("getHealth"),
         1,
     )
@@ -2002,8 +2070,13 @@ async fn test_ledger_health_stagnant_warns() {
 
     mock_latest_ledger(&mut server, json!(5841158));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let check = find_check(&report, "getLatestLedger");
     assert_eq!(check.status, CheckStatus::Warn);
@@ -2057,8 +2130,13 @@ async fn test_ledger_health_large_result_still_warns() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let check = find_check(&report, "getLatestLedger");
     assert_eq!(check.status, CheckStatus::Warn);
@@ -2102,8 +2180,13 @@ async fn test_ledger_health_inconsistent_warns() {
     mock_latest_ledger_seq_hash(&mut server, 5841158, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     mock_latest_ledger_seq_hash(&mut server, 5841158, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let check = find_check(&report, "getLatestLedger");
     assert_eq!(check.status, CheckStatus::Warn);
@@ -2132,8 +2215,13 @@ async fn test_ledger_health_advancing_stays_pass() {
     mock_latest_ledger_seq_hash(&mut server, 5841158, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     mock_latest_ledger_seq_hash(&mut server, 5841159, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let check = find_check(&report, "getLatestLedger");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -2161,8 +2249,13 @@ async fn test_ledger_health_single_run_stays_pass() {
 
     mock_latest_ledger(&mut server, json!(5841158));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLatestLedger");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -2190,8 +2283,13 @@ async fn test_warn_in_json_output() {
 
     mock_latest_ledger(&mut server, json!(5841158));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let json_output = miyo_rpc::format_json(&report).expect("JSON serialization");
     let parsed: serde_json::Value = serde_json::from_str(&json_output).expect("valid JSON");
@@ -2241,8 +2339,13 @@ async fn test_warn_in_human_output() {
 
     mock_latest_ledger(&mut server, json!(5841158));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLatestLedger"), 2).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLatestLedger"),
+        2,
+    )
+    .await;
 
     let out = miyo_rpc::format_human_with_color(&report, true);
     assert!(
@@ -2458,8 +2561,13 @@ async fn test_get_network_missing_passphrase_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getNetwork");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -2669,16 +2777,21 @@ fn test_json_includes_compare_divergence() {
 }
 
 #[tokio::test]
-async fn test_batch_all_valid_pass() {
+async fn test_batch_loopback_endpoint_rejected() {
+    // Batch has no private-endpoint opt-out: a loopback endpoint is an
+    // invalid entry and is never contacted, even though the same URL
+    // would diagnose fine under `check --allow-private-endpoints`.
     let mut server = mockito::Server::new_async().await;
     let url = server.url();
-    server
+    let get = server
         .mock("GET", "/")
+        .expect(0)
         .with_status(200)
         .create_async()
         .await;
-    server
+    let post = server
         .mock("POST", "/")
+        .expect(0)
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -2706,30 +2819,43 @@ async fn test_batch_all_valid_pass() {
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
     assert_eq!(report.summary.total, 1);
-    assert_eq!(report.summary.valid, 1);
-    assert_eq!(report.summary.invalid, 0);
-    assert_eq!(report.summary.healthy, 1);
-    assert_eq!(report.summary.exit_code, 0);
-    assert!(report.endpoints[0].valid);
-    assert!(report.endpoints[0].report.is_some());
+    assert_eq!(report.summary.valid, 0);
+    assert_eq!(report.summary.invalid, 1);
+    assert_eq!(report.summary.healthy, 0);
+    assert_eq!(report.summary.exit_code, 2);
+    assert!(!report.endpoints[0].valid);
+    assert!(report.endpoints[0].report.is_none());
+    let err = report.endpoints[0].error.clone().unwrap_or_default();
+    assert!(
+        err.contains("loopback"),
+        "error must name the rejection reason: {err}"
+    );
+    get.assert_async().await;
+    post.assert_async().await;
     let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
-async fn test_batch_unhealthy_exit_1() {
+async fn test_batch_loopback_rejected_with_method_filter() {
+    // The loopback rejection applies before the method filter runs:
+    // a filtered batch against a loopback endpoint reports the line
+    // invalid (exit 2), never a failed diagnosis (exit 1).
     let mut server = mockito::Server::new_async().await;
     let url = server.url();
-    server
+    let get = server
         .mock("GET", "/")
+        .expect(0)
         .with_status(200)
         .create_async()
         .await;
-    server
+    let post = server
         .mock("POST", "/")
+        .expect(0)
         .with_status(500)
         .with_header("content-type", "text/plain")
         .with_body("Internal Server Error")
@@ -2746,14 +2872,17 @@ async fn test_batch_unhealthy_exit_1() {
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
     assert_eq!(report.summary.total, 1);
-    assert_eq!(report.summary.valid, 1);
-    assert_eq!(report.summary.invalid, 0);
-    assert_eq!(report.summary.failed, 1);
-    assert_eq!(report.summary.exit_code, 1);
+    assert_eq!(report.summary.valid, 0);
+    assert_eq!(report.summary.invalid, 1);
+    assert_eq!(report.summary.failed, 0);
+    assert_eq!(report.summary.exit_code, 2);
+    get.assert_async().await;
+    post.assert_async().await;
     let _ = std::fs::remove_file(&path);
 }
 
@@ -2769,6 +2898,7 @@ async fn test_batch_all_invalid_exit_2() {
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -2787,38 +2917,26 @@ async fn test_batch_all_invalid_exit_2() {
 /// network requests (so the API key reaches the server) while every output
 /// surface must redact it.
 #[tokio::test]
-async fn test_batch_query_credentials_preserved_in_request_sanitized_in_output() {
+async fn test_batch_loopback_with_credentials_rejected_without_leak() {
+    // A loopback line carrying credentials is rejected before any
+    // request, so the mock is never contacted — and the rejection error
+    // and every output surface still redact the credentials.
+    // (Credential preservation through a live request is covered on the
+    // check path, where the opt-in permits loopback.)
     let mut server = mockito::Server::new_async().await;
-    let mock_url = format!("{}?api_key=secret123", server.url());
+    let mock_url = format!("{}?api_key=<redacted>", server.url());
 
-    // GET mock for httpConnectivity — matches any query string.
-    server
+    let get = server
         .mock("GET", "/")
+        .expect(0)
         .with_status(200)
         .create_async()
         .await;
-
-    // POST mock for getHealth — only matches if the ORIGINAL api_key is
-    // present. If the sanitized URL (api_key=REDACTED) were used for the
-    // request, this mock would NOT match and getHealth would fail.
-    server
+    let post = server
         .mock("POST", "/")
-        .match_query(mockito::Matcher::Regex("api_key=secret123".to_string()))
-        .match_body(mockito::Matcher::Regex(
-            r#""method":"getHealth""#.to_string(),
-        ))
+        .expect(0)
+        .match_query(mockito::Matcher::Regex("api_key=<redacted>".to_string()))
         .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body_from_request(echo_id_body(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "status": "healthy",
-                "latestLedger": 51583040,
-                "oldestLedger": 51565760,
-                "ledgerRetentionWindow": 17281
-            }
-        })))
         .create_async()
         .await;
 
@@ -2833,29 +2951,20 @@ async fn test_batch_query_credentials_preserved_in_request_sanitized_in_output()
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
 
-    // getHealth must PASS — proving the original URL (with the real api_key)
-    // was used for the HTTP request, not the sanitized one.
     let entry = &report.endpoints[0];
-    assert!(entry.valid, "endpoint should be valid");
-    let checks = entry
-        .report
-        .as_ref()
-        .and_then(|r| r.get("checks"))
-        .and_then(|c| c.as_array())
-        .expect("checks array");
-    let health = checks
-        .iter()
-        .find(|c| c.get("name").and_then(|v| v.as_str()) == Some("getHealth"))
-        .expect("getHealth check present");
-    assert_eq!(
-        health.get("status").and_then(|v| v.as_str()),
-        Some("pass"),
-        "getHealth should pass — original URL with credentials must be used for requests"
+    assert!(!entry.valid, "loopback endpoint must be invalid in batch");
+    assert!(entry.report.is_none());
+    let err = entry.error.clone().unwrap_or_default();
+    assert!(
+        err.contains("loopback"),
+        "error must name the rejection reason: {err}"
     );
+    assert_eq!(report.summary.exit_code, 2);
 
     // Output surfaces must be sanitized.
     let json = miyo_rpc::format_batch_json(&report).unwrap();
@@ -2871,6 +2980,8 @@ async fn test_batch_query_credentials_preserved_in_request_sanitized_in_output()
     );
     assert!(entry.endpoint.contains("REDACTED"));
 
+    get.assert_async().await;
+    post.assert_async().await;
     let _ = std::fs::remove_file(&path);
 }
 
@@ -2892,6 +3003,7 @@ async fn test_batch_invalid_url_credentials_no_leak_json() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -2930,6 +3042,7 @@ async fn test_batch_invalid_url_credentials_no_leak_human() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -2970,6 +3083,7 @@ async fn test_batch_unparseable_url_credentials_redacted() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -3000,6 +3114,7 @@ async fn test_batch_raw_key_value_no_leak() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -3032,6 +3147,7 @@ async fn test_batch_bare_secret_token_no_leak() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -3064,6 +3180,7 @@ async fn test_batch_composite_key_no_leak() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -3097,6 +3214,7 @@ async fn test_batch_encoded_param_name_no_leak() {
         runs: 1,
         method: None,
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -3118,7 +3236,14 @@ async fn test_batch_encoded_param_name_no_leak() {
 // ────────────────────────────
 
 async fn probe(url: &str, method: &str, params: Option<Value>) -> DiagnosticReport {
-    DiagnosticReport::run_arbitrary_probe(url, Duration::from_secs(5), method, params, 1).await
+    DiagnosticReport::run_arbitrary_probe_with_config(
+        url,
+        test_config(Duration::from_secs(5)),
+        method,
+        params,
+        1,
+    )
+    .await
 }
 
 fn find_check<'a>(report: &'a DiagnosticReport, name: &str) -> &'a miyo_rpc::CheckResult {
@@ -3270,9 +3395,9 @@ async fn test_arbitrary_method_named_httpConnectivity_multi_run_aggregation() {
         .create_async()
         .await;
 
-    let report = DiagnosticReport::run_arbitrary_probe(
+    let report = DiagnosticReport::run_arbitrary_probe_with_config(
         &url,
-        Duration::from_secs(5),
+        test_config(Duration::from_secs(5)),
         "httpConnectivity",
         Some(json!({"a": 1})),
         2,
@@ -3530,8 +3655,14 @@ async fn test_arbitrary_runs_aggregation_worst_status_wins() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_arbitrary_probe(&url, Duration::from_secs(5), "flaky", None, 2).await;
+    let report = DiagnosticReport::run_arbitrary_probe_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        "flaky",
+        None,
+        2,
+    )
+    .await;
     let check = find_check(&report, "flaky");
     assert_eq!(
         check.status,
@@ -3601,9 +3732,14 @@ async fn test_arbitrary_runs_zero_still_probes() {
         .await;
 
     // A library caller passing runs = 0 must not get a false-success empty report.
-    let report =
-        DiagnosticReport::run_arbitrary_probe(&url, Duration::from_secs(5), "getZero", None, 0)
-            .await;
+    let report = DiagnosticReport::run_arbitrary_probe_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        "getZero",
+        None,
+        0,
+    )
+    .await;
     assert!(
         !report.checks.is_empty(),
         "runs=0 must not yield an empty report"
@@ -3694,8 +3830,13 @@ async fn test_builtin_method_filter_unchanged() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     // Existing contract: every built-in check stays present; non-selected ones
     // are reported as Skip (not omitted).
     let names: Vec<&str> = report.checks.iter().map(|c| c.name.as_str()).collect();
@@ -3839,8 +3980,13 @@ async fn test_get_events_request_params_from_latest_ledger() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -3878,8 +4024,13 @@ async fn test_get_events_empty_page_passes() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -3914,8 +4065,13 @@ async fn test_get_events_normalizes_string_ledger_fields() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -3960,8 +4116,13 @@ async fn test_get_events_fails_when_latest_ledger_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -3993,8 +4154,13 @@ async fn test_get_events_missing_events_array_fails() {
     mock_latest_ledger(&mut server, json!(2002985));
     mock_get_events_result(&mut server, json!({"latestLedger": 2002985}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4039,8 +4205,13 @@ async fn test_get_events_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4110,8 +4281,13 @@ async fn test_get_ledger_entries_request_params_probe_key() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgerEntries"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgerEntries"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgerEntries");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4145,8 +4321,13 @@ async fn test_get_ledger_entries_empty_passes() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgerEntries"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgerEntries"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgerEntries");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4170,8 +4351,13 @@ async fn test_get_ledger_entries_missing_entries_array_fails() {
 
     mock_get_ledger_entries_result(&mut server, json!({"latestLedger": 5841158}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgerEntries"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgerEntries"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgerEntries");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4215,8 +4401,13 @@ async fn test_get_ledger_entries_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgerEntries"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgerEntries"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgerEntries");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4290,8 +4481,13 @@ async fn test_get_ledgers_request_params_from_latest_ledger() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgers"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgers"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgers");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4330,8 +4526,13 @@ async fn test_get_ledgers_empty_page_passes() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgers"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgers"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgers");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4368,8 +4569,13 @@ async fn test_get_ledgers_fails_when_latest_ledger_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgers"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgers"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgers");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4401,8 +4607,13 @@ async fn test_get_ledgers_missing_ledgers_array_fails() {
     mock_latest_ledger(&mut server, json!(5841158));
     mock_get_ledgers_result(&mut server, json!({"latestLedger": 5841158}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgers"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgers"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgers");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4447,8 +4658,13 @@ async fn test_get_ledgers_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getLedgers"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getLedgers"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getLedgers");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4522,8 +4738,13 @@ async fn test_get_transactions_request_params_from_latest_ledger() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4565,8 +4786,13 @@ async fn test_get_transactions_empty_page_passes() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4604,8 +4830,13 @@ async fn test_get_transactions_normalizes_string_ledger_fields() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4650,8 +4881,13 @@ async fn test_get_transactions_fails_when_latest_ledger_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4684,8 +4920,13 @@ async fn test_get_transactions_missing_transactions_array_fails() {
     mock_latest_ledger(&mut server, json!(5841158));
     mock_get_transactions_result(&mut server, json!({"latestLedger": 5841158}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4730,8 +4971,13 @@ async fn test_get_transactions_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransactions"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransactions"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransactions");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4772,8 +5018,12 @@ async fn test_compare_covers_get_transactions() {
     let (_server_b, url_b) = mock_compare_server(5841158).await;
 
     // Same calls `--compare` makes: full built-in set, no method filter.
-    let mut primary = DiagnosticReport::run_all(&url_a, Duration::from_secs(5), None, 1).await;
-    let other = DiagnosticReport::run_all(&url_b, Duration::from_secs(5), None, 1).await;
+    let mut primary =
+        DiagnosticReport::run_all_with_config(&url_a, test_config(Duration::from_secs(5)), None, 1)
+            .await;
+    let other =
+        DiagnosticReport::run_all_with_config(&url_b, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     for report in [&primary, &other] {
         let check = find_check(report, "getTransactions");
@@ -4855,8 +5105,13 @@ async fn test_get_fee_stats_success() {
 
     mock_get_fee_stats_result(&mut server, fee_stats_result());
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getFeeStats"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getFeeStats"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getFeeStats");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -4900,8 +5155,13 @@ async fn test_get_fee_stats_missing_fee_objects_fails() {
 
     mock_get_fee_stats_result(&mut server, json!({"latestLedger": 5933141}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getFeeStats"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getFeeStats"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getFeeStats");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4941,8 +5201,13 @@ async fn test_get_fee_stats_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getFeeStats"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getFeeStats"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getFeeStats");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -4974,8 +5239,12 @@ async fn test_compare_covers_get_fee_stats() {
     let (_server_a, url_a) = mock_compare_server().await;
     let (_server_b, url_b) = mock_compare_server().await;
 
-    let mut primary = DiagnosticReport::run_all(&url_a, Duration::from_secs(5), None, 1).await;
-    let other = DiagnosticReport::run_all(&url_b, Duration::from_secs(5), None, 1).await;
+    let mut primary =
+        DiagnosticReport::run_all_with_config(&url_a, test_config(Duration::from_secs(5)), None, 1)
+            .await;
+    let other =
+        DiagnosticReport::run_all_with_config(&url_b, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     for report in [&primary, &other] {
         let check = find_check(report, "getFeeStats");
@@ -5087,8 +5356,13 @@ async fn test_get_transaction_request_params_from_latest_ledger() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -5140,8 +5414,13 @@ async fn test_get_transaction_empty_page_skips() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Skip);
@@ -5191,8 +5470,13 @@ async fn test_get_transaction_accepts_legacy_hash_field() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -5233,8 +5517,13 @@ async fn test_get_transaction_fails_when_latest_ledger_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5279,8 +5568,13 @@ async fn test_get_transaction_fails_when_page_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5317,8 +5611,13 @@ async fn test_get_transaction_missing_status_fails() {
     );
     mock_get_transaction_result(&mut server, json!({"ledger": 5841158}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5372,8 +5671,13 @@ async fn test_get_transaction_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5428,8 +5732,12 @@ async fn test_compare_covers_get_transaction() {
     let (_server_b, url_b) = mock_compare_server(5841158).await;
 
     // Same calls `--compare` makes: full built-in set, no method filter.
-    let mut primary = DiagnosticReport::run_all(&url_a, Duration::from_secs(5), None, 1).await;
-    let other = DiagnosticReport::run_all(&url_b, Duration::from_secs(5), None, 1).await;
+    let mut primary =
+        DiagnosticReport::run_all_with_config(&url_a, test_config(Duration::from_secs(5)), None, 1)
+            .await;
+    let other =
+        DiagnosticReport::run_all_with_config(&url_b, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     for report in [&primary, &other] {
         let check = find_check(report, "getTransaction");
@@ -5543,9 +5851,13 @@ async fn test_simulate_transaction_success_testnet() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -5592,9 +5904,13 @@ async fn test_simulate_transaction_skips_on_mainnet() {
         "Public Global Stellar Network ; September 2015",
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Skip);
@@ -5626,9 +5942,13 @@ async fn test_simulate_transaction_skips_on_futurenet() {
 
     mock_get_network_passphrase(&mut server, "Test SDF Future Network ; October 2022");
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Skip);
@@ -5667,9 +5987,13 @@ async fn test_simulate_transaction_fails_when_get_network_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5709,9 +6033,13 @@ async fn test_simulate_transaction_result_error_fails() {
         }),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5744,9 +6072,13 @@ async fn test_simulate_transaction_missing_results_fails() {
     mock_get_network_passphrase(&mut server, "Test SDF Network ; September 2015");
     mock_simulate_transaction_result(&mut server, json!({"latestLedger": 5933150}));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5787,9 +6119,13 @@ async fn test_simulate_transaction_json_rpc_error_fails() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -5824,8 +6160,12 @@ async fn test_compare_covers_simulate_transaction() {
     let (_server_b, url_b) = mock_compare_server().await;
 
     // Same calls `--compare` makes: full built-in set, no method filter.
-    let mut primary = DiagnosticReport::run_all(&url_a, Duration::from_secs(5), None, 1).await;
-    let other = DiagnosticReport::run_all(&url_b, Duration::from_secs(5), None, 1).await;
+    let mut primary =
+        DiagnosticReport::run_all_with_config(&url_a, test_config(Duration::from_secs(5)), None, 1)
+            .await;
+    let other =
+        DiagnosticReport::run_all_with_config(&url_b, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     for report in [&primary, &other] {
         let check = find_check(report, "simulateTransaction");
@@ -5867,7 +6207,7 @@ async fn test_http_429_classified_rate_limited() {
         .create_async()
         .await;
 
-    let config = RpcClientConfig::new(Duration::from_secs(5));
+    let config = test_config(Duration::from_secs(5));
     let client = RpcClient::new(&url, config).expect("should create client");
 
     let err = client
@@ -5891,8 +6231,13 @@ async fn test_http_429_retry_after_integer() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let check = report
         .checks
         .iter()
@@ -5922,8 +6267,13 @@ async fn test_http_429_retry_after_http_date() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let check = report
         .checks
         .iter()
@@ -5953,8 +6303,13 @@ async fn test_http_429_without_retry_after() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let check = report
         .checks
         .iter()
@@ -5988,8 +6343,13 @@ async fn test_http_429_json_output_fields() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
     let json_out = miyo_rpc::format_json(&report).expect("json serializes");
     let parsed: Value = serde_json::from_str(&json_out).expect("valid JSON");
 
@@ -6012,11 +6372,16 @@ async fn test_http_429_json_output_fields() {
 
 /// Batch diagnostics inherit the same classification per endpoint.
 #[tokio::test]
-async fn test_batch_429_classification_per_endpoint() {
+async fn test_batch_loopback_rejected_before_probe() {
+    // The endpoint is rejected before any probe runs, so no response
+    // is ever classified: the 429 fixture proves the mock is never
+    // contacted. (429 classification itself is covered on the check
+    // path, where the opt-in permits loopback.)
     let mut server = mockito::Server::new_async().await;
     let base = server.url();
-    server
+    let post = server
         .mock("POST", "/")
+        .expect(0)
         .with_status(429)
         .with_header("retry-after", "7")
         .with_header("content-type", "application/json")
@@ -6036,25 +6401,16 @@ async fn test_batch_429_classification_per_endpoint() {
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
 
     let report = miyo_rpc::run_batch(&args).await;
     let entry = report.endpoints.first().expect("one entry");
-    let value = entry.report.as_ref().expect("report present");
-    let check = value["checks"]
-        .as_array()
-        .expect("checks array")
-        .iter()
-        .find(|c| c["name"] == "getHealth")
-        .expect("getHealth in batch JSON");
-
-    assert_eq!(
-        check["error"].as_str().unwrap().trim_matches('"'),
-        "rate_limited"
-    );
-    assert_eq!(check["details"]["retry_after"], json!("7"));
-    assert_eq!(check["details"]["retry_after_secs"], json!(7));
+    assert!(!entry.valid, "loopback endpoint must be invalid in batch");
+    assert!(entry.report.is_none());
+    assert_eq!(report.summary.exit_code, 2);
+    post.assert_async().await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6068,16 +6424,23 @@ async fn test_batch_429_classification_per_endpoint() {
 /// finishes after one timeout per check instead of hanging, and the failing
 /// checks report the configured timeout.
 #[tokio::test]
-async fn test_batch_timeout_applies_per_endpoint() {
+async fn test_batch_loopback_timeout_endpoint_rejected_without_dialing() {
+    // The loopback endpoint is rejected before any connection is
+    // dialed, so the hanging server accepts zero connections and the
+    // run finishes immediately — no per-endpoint timeout is even
+    // reached. (Per-endpoint timeouts are covered on the check path,
+    // where the opt-in permits loopback.)
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    // Hold every accepted connection open forever without responding.
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted_clone = std::sync::Arc::clone(&accepted);
     let server_task = tokio::spawn(async move {
-        let mut held = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
-            held.push(stream);
+            accepted_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Hold the connection open without responding.
+            std::mem::forget(stream);
         }
     });
 
@@ -6092,6 +6455,7 @@ async fn test_batch_timeout_applies_per_endpoint() {
         runs: 1,
         method: Some("getHealth".to_string()),
         concurrency: 1,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let started = std::time::Instant::now();
@@ -6100,21 +6464,20 @@ async fn test_batch_timeout_applies_per_endpoint() {
     server_task.abort();
     let _ = std::fs::remove_file(&path);
 
-    // Without the timeout reaching the client, reqwest has no deadline and
-    // this run would hang until the test harness kills it.
-    assert!(
-        elapsed < std::time::Duration::from_secs(15),
-        "batch run must be bounded by the timeout, took {elapsed:?}"
+    // Rejection happens before dialing: no connection was accepted and
+    // the run finished far inside the 1s per-endpoint timeout.
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no connection may be dialed to a rejected endpoint"
     );
-    assert_eq!(report.summary.total, 1);
-    assert_eq!(report.summary.valid, 1);
-    assert_eq!(report.summary.failed, 1);
-    assert_eq!(report.summary.exit_code, 1);
-    let json = miyo_rpc::format_batch_json(&report).unwrap();
     assert!(
-        json.contains("timed out after 1s"),
-        "failing checks must report the 1s timeout, got: {json}"
+        elapsed < std::time::Duration::from_secs(1),
+        "rejected endpoint must not wait out the timeout, took {elapsed:?}"
     );
+    assert_eq!(report.summary.valid, 0);
+    assert_eq!(report.summary.invalid, 1);
+    assert_eq!(report.summary.exit_code, 2);
 }
 
 // ────────────────────────────
@@ -6178,8 +6541,13 @@ async fn test_error_shape_method_not_found() {
     let url = server.url();
     mock_json_rpc_error(&mut server, "getNetwork", -32601);
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getNetwork");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -6202,8 +6570,13 @@ async fn test_error_shape_invalid_params_and_internal_error() {
         let url = server.url();
         mock_json_rpc_error(&mut server, "getNetwork", code);
 
-        let report =
-            DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+        let report = DiagnosticReport::run_all_with_config(
+            &url,
+            test_config(Duration::from_secs(5)),
+            Some("getNetwork"),
+            1,
+        )
+        .await;
 
         assert_eq!(
             error_shape_of(&report, "getNetwork").as_deref(),
@@ -6219,8 +6592,13 @@ async fn test_error_shape_unknown_json_rpc_code() {
     let url = server.url();
     mock_json_rpc_error(&mut server, "getNetwork", -32000);
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         error_shape_of(&report, "getNetwork").as_deref(),
@@ -6246,8 +6624,13 @@ async fn test_error_shape_rate_limited_keeps_retry_after() {
         .with_body("{\"error\": \"slow down\"}")
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         error_shape_of(&report, "getNetwork").as_deref(),
@@ -6274,8 +6657,13 @@ async fn test_error_shape_html_error_page() {
         "<!DOCTYPE html><html><head><title>Error</title></head><body>blocked</body></html>",
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         error_shape_of(&report, "getNetwork").as_deref(),
@@ -6295,8 +6683,13 @@ async fn test_error_shape_http_server_and_client_errors() {
         let url = server.url();
         mock_http_error(&mut server, status, "{\"error\": \"provider failure\"}");
 
-        let report =
-            DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+        let report = DiagnosticReport::run_all_with_config(
+            &url,
+            test_config(Duration::from_secs(5)),
+            Some("getNetwork"),
+            1,
+        )
+        .await;
 
         assert_eq!(
             error_shape_of(&report, "getNetwork").as_deref(),
@@ -6323,8 +6716,13 @@ async fn test_error_shape_non_json_response() {
         .with_body("this is not json at all")
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         error_shape_of(&report, "getNetwork").as_deref(),
@@ -6349,8 +6747,13 @@ async fn test_error_shape_malformed_response() {
         .with_body_from_request(echo_id_body(json!({"jsonrpc": "2.0", "id": 1})))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getNetwork"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getNetwork"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         error_shape_of(&report, "getNetwork").as_deref(),
@@ -6384,7 +6787,7 @@ async fn test_error_shape_oversized_response() {
         })))
         .create();
 
-    let config = RpcClientConfig::new(Duration::from_secs(5)).with_max_response_bytes(100);
+    let config = test_config(Duration::from_secs(5)).with_max_response_bytes(100);
     let report = DiagnosticReport::run_all_with_config(&url, config, Some("getNetwork"), 1).await;
 
     assert_eq!(
@@ -6395,9 +6798,9 @@ async fn test_error_shape_oversized_response() {
 
 #[tokio::test]
 async fn test_error_shape_transport_error() {
-    let report = DiagnosticReport::run_all(
+    let report = DiagnosticReport::run_all_with_config(
         "http://127.0.0.1:1",
-        Duration::from_secs(5),
+        test_config(Duration::from_secs(5)),
         Some("getNetwork"),
         1,
     )
@@ -6411,25 +6814,25 @@ async fn test_error_shape_transport_error() {
 
 #[tokio::test]
 async fn test_error_shape_configuration_error() {
-    let report =
-        DiagnosticReport::run_all("ftp://example.com/rpc", Duration::from_millis(100), None, 3)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        "ftp://example.com/rpc",
+        test_config(Duration::from_millis(100)),
+        None,
+        3,
+    )
+    .await;
 
     assert_eq!(report.runs, 1);
-    // The 11 RPC method checks fail at client build with the InvalidUrl
-    // error; httpConnectivity does its own plain GET, which fails at
-    // transport level instead.
+    // The endpoint fails validation before any request is made, so
+    // every row — including httpConnectivity — is synthesized from the
+    // same InvalidUrl error: the connectivity probe must not run a
+    // plain GET against a URL the guard already rejected.
     for check in &report.checks {
         assert_eq!(check.status, CheckStatus::Fail);
-        let expected = if check.name == "httpConnectivity" {
-            "transport_error"
-        } else {
-            "configuration_error"
-        };
         assert_eq!(
             error_shape_of(&report, &check.name).as_deref(),
-            Some(expected),
-            "check {} must carry the {expected} shape",
+            Some("configuration_error"),
+            "check {} must carry the configuration_error shape",
             check.name
         );
     }
@@ -6453,9 +6856,13 @@ async fn test_error_shape_simulation_error() {
         json!({"error": "simulation failed: host function not found"}),
     );
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "simulateTransaction");
     assert_eq!(check.status, CheckStatus::Fail);
@@ -6544,7 +6951,7 @@ async fn run_contract_ttl(url: &str, contract: &str, threshold: u64) -> Diagnost
     let contract_id = miyo_rpc::decode_contract_id(contract).expect("test contract strkey");
     DiagnosticReport::run_all_with_config_and_contract(
         url,
-        RpcClientConfig::new(Duration::from_secs(5)),
+        test_config(Duration::from_secs(5)),
         Some("contractTtl"),
         1,
         Some(TtlCheckConfig {
@@ -6962,7 +7369,7 @@ async fn test_contract_ttl_skip_without_contract() {
 
     let report = DiagnosticReport::run_all_with_config_and_contract(
         &url,
-        RpcClientConfig::new(Duration::from_secs(5)),
+        test_config(Duration::from_secs(5)),
         Some("contractTtl"),
         1,
         None,
@@ -6998,7 +7405,9 @@ async fn test_contract_ttl_absent_from_default_run() {
         .with_body("{}")
         .create();
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     assert_eq!(report.checks.len(), 13);
     assert!(
@@ -7082,7 +7491,7 @@ fn mock_retention_ledgers_without_latest(server: &mut mockito::Server, latest: u
 async fn run_retention_window(url: &str, threshold: u64) -> DiagnosticReport {
     DiagnosticReport::run_all_with_config_and_contract(
         url,
-        RpcClientConfig::new(Duration::from_secs(5)),
+        test_config(Duration::from_secs(5)),
         Some("retentionWindow"),
         1,
         None,
@@ -7395,8 +7804,13 @@ async fn test_retention_window_default_threshold() {
 
     mock_retention_ledgers(&mut server, RETENTION_LATEST, Some(990_000));
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("retentionWindow"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("retentionWindow"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "retentionWindow");
     assert_eq!(check.status, CheckStatus::Warn);
@@ -7420,7 +7834,9 @@ async fn test_retention_window_present_in_default_run() {
 
     mock_retention_ledgers(&mut server, RETENTION_LATEST, Some(980_000));
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     assert_eq!(report.checks.len(), 13);
     let check = find_check(&report, "retentionWindow");
@@ -7450,8 +7866,7 @@ async fn first_request_carries_id_one() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     let result = client.call::<Value>("getHealth", None).await;
     assert!(
         result.is_ok(),
@@ -7493,8 +7908,7 @@ async fn sequential_requests_use_increasing_ids() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     assert!(
         client.call::<Value>("getHealth", None).await.is_ok(),
         "first call should succeed"
@@ -7531,9 +7945,8 @@ async fn concurrent_requests_use_distinct_ids() {
         mocks.push(m);
     }
 
-    let client = Arc::new(
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client"),
-    );
+    let client =
+        Arc::new(RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client"));
     let mut handles = Vec::new();
     for _ in 0..5 {
         let c = Arc::clone(&client);
@@ -7567,8 +7980,7 @@ async fn mismatched_response_id_fails() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     let err = client
         .call::<Value>("getHealth", None)
         .await
@@ -7595,8 +8007,7 @@ async fn missing_response_id_fails() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     let err = client
         .call::<Value>("getHealth", None)
         .await
@@ -7624,8 +8035,7 @@ async fn matching_response_id_succeeds() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     let (info, result) = client
         .call::<Value>("getHealth", None)
         .await
@@ -7654,8 +8064,7 @@ async fn mismatched_response_error_hides_request_params() {
         .create_async()
         .await;
 
-    let client =
-        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let client = RpcClient::new(&url, test_config(Duration::from_secs(5))).expect("client");
     let err = client
         .call::<Value>("getNope", Some(json!({"secret": "do-not-leak-value"})))
         .await
@@ -7692,7 +8101,13 @@ async fn single_check_status(method: &str, result: Value) -> CheckStatus {
         })))
         .create_async()
         .await;
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), Some(method), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some(method),
+        1,
+    )
+    .await;
     find_check(&report, method).status
 }
 
@@ -7823,8 +8238,13 @@ async fn full_run_with_zero_runs_executes_one_run() {
         .create_async()
         .await;
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 0).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        0,
+    )
+    .await;
     assert_eq!(report.runs, 1, "runs=0 must execute a single run, not zero");
     assert!(
         !report.checks.is_empty(),
@@ -7863,6 +8283,7 @@ async fn batch_rejects_non_builtin_method_without_requests() {
         runs: 1,
         method: Some("getNope".to_string()),
         concurrency: 8,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
@@ -7881,13 +8302,15 @@ async fn batch_rejects_non_builtin_method_without_requests() {
 /// it is a built-in diagnostic check, not an arbitrary JSON-RPC method,
 /// so the filter is accepted and the probe executes for the endpoint.
 #[tokio::test]
-async fn batch_http_connectivity_filter_runs_probe() {
+async fn batch_http_connectivity_filter_loopback_rejected() {
+    // The httpConnectivity filter does not exempt an endpoint from
+    // the guard: a loopback line is invalid and the probe never runs.
     let mut server = mockito::Server::new_async().await;
     let url = server.url();
     let get = server
         .mock("GET", "/")
         .with_status(200)
-        .expect(1)
+        .expect(0)
         .create_async()
         .await;
     let post = server.mock("POST", "/").expect(0).create_async().await;
@@ -7905,30 +8328,18 @@ async fn batch_http_connectivity_filter_runs_probe() {
         runs: 1,
         method: Some("httpConnectivity".to_string()),
         concurrency: 8,
+        no_follow_redirects: false,
         expected_network: None,
     };
     let report = miyo_rpc::run_batch(&args).await;
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(report.summary.exit_code, 0);
-    assert_eq!(report.summary.healthy, 1);
+    assert_eq!(report.summary.exit_code, 2);
+    assert_eq!(report.summary.valid, 0);
+    assert_eq!(report.summary.invalid, 1);
     let entry = &report.endpoints[0];
-    assert!(entry.valid, "endpoint should be valid");
-    let checks = entry
-        .report
-        .as_ref()
-        .and_then(|r| r.get("checks"))
-        .and_then(|c| c.as_array())
-        .expect("checks array");
-    let connectivity = checks
-        .iter()
-        .find(|c| c.get("name").and_then(|v| v.as_str()) == Some("httpConnectivity"))
-        .expect("httpConnectivity check present");
-    assert_eq!(
-        connectivity.get("status").and_then(|v| v.as_str()),
-        Some("pass"),
-        "the connectivity probe should pass on a reachable endpoint"
-    );
+    assert!(!entry.valid, "endpoint should be invalid");
+    assert!(entry.report.is_none());
     get.assert_async().await;
     post.assert_async().await;
 }
@@ -8213,7 +8624,9 @@ async fn shared_resolutions_called_once_per_default_run() {
     let latest = mock_shared_latest_ledger(&mut server, 1);
     let (network, ledgers, transactions) = mock_full_run_without_latest(&mut server, 1, 1, 1);
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     assert_eq!(report.summary.passed, 13);
     assert_eq!(report.summary.failed, 0);
@@ -8310,7 +8723,9 @@ async fn shared_resolution_failure_fails_dependent_checks() {
     // resolution, so zero hits is the expected count here.
     let (network, ledgers, transactions) = mock_full_run_without_latest(&mut server, 1, 0, 0);
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 1).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 1)
+            .await;
 
     assert_eq!(
         find_check(&report, "getLatestLedger").status,
@@ -8543,7 +8958,9 @@ async fn each_run_resolves_fresh() {
         })))
         .create();
 
-    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), None, 2).await;
+    let report =
+        DiagnosticReport::run_all_with_config(&url, test_config(Duration::from_secs(5)), None, 2)
+            .await;
 
     // Run 2 observed a different ledger than run 1: the resolution is
     // fresh per run, not cached across runs.
@@ -8609,8 +9026,13 @@ async fn filtered_get_events_run_makes_two_calls() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getEvents"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getEvents"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getEvents");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -8661,8 +9083,13 @@ async fn filtered_retention_window_run_requests_same_page() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("retentionWindow"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("retentionWindow"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "retentionWindow");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -8743,8 +9170,13 @@ async fn filtered_get_transaction_run_reads_hash_from_shared_page() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getTransaction"), 1).await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("getTransaction"),
+        1,
+    )
+    .await;
 
     let check = find_check(&report, "getTransaction");
     assert_eq!(check.status, CheckStatus::Pass);
@@ -8809,9 +9241,13 @@ async fn filtered_simulate_run_resolves_network_once() {
         })))
         .create();
 
-    let report =
-        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("simulateTransaction"), 1)
-            .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &url,
+        test_config(Duration::from_secs(5)),
+        Some("simulateTransaction"),
+        1,
+    )
+    .await;
 
     assert_eq!(
         find_check(&report, "simulateTransaction").status,
@@ -8820,4 +9256,692 @@ async fn filtered_simulate_run_resolves_network_once() {
 
     network.assert_async().await;
     simulate.assert_async().await;
+}
+
+// ────────────────────────────
+// URL guard: client construction and redirect enforcement
+// ────────────────────────────
+//
+// These tests pin the endpoint guard at the public client boundary:
+// construction rejects non-public targets before any socket opens, and
+// the redirect policy rejects hops the guard would never allow the
+// client to dial directly.
+
+/// Loopback and unspecified addresses are rejected at construction,
+/// with or without the private-endpoint opt-in for the unspecified
+/// forms (they are never usable as an endpoint).
+#[tokio::test]
+async fn test_client_rejects_loopback_addresses() {
+    for url in [
+        "http://127.0.0.1:8080/",
+        "http://127.53.1.2/",
+        "http://[::1]/",
+        "http://0.0.0.0/",
+        "http://[::]/",
+    ] {
+        let config = RpcClientConfig::new(Duration::from_secs(5));
+        assert!(
+            RpcClient::new(url, config).is_err(),
+            "{url} must be rejected without the opt-in"
+        );
+    }
+    // Loopback is allowed with the opt-in; unspecified never is.
+    for url in ["http://127.0.0.1:8080/", "http://[::1]/"] {
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_ok(), "{url} must build with the opt-in");
+    }
+    for url in ["http://0.0.0.0/", "http://[::]/"] {
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_err(), "{url} must stay rejected with the opt-in");
+    }
+}
+
+/// RFC1918 addresses are rejected by default and allowed with the opt-in.
+#[tokio::test]
+async fn test_client_rejects_private_rfc1918_addresses() {
+    for url in [
+        "http://10.0.0.5/",
+        "http://172.16.0.9/",
+        "http://172.31.255.1/",
+        "http://192.168.1.1/",
+    ] {
+        let config = RpcClientConfig::new(Duration::from_secs(5));
+        assert!(
+            RpcClient::new(url, config).is_err(),
+            "{url} must be rejected without the opt-in"
+        );
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_ok(), "{url} must build with the opt-in");
+    }
+}
+
+/// Link-local, CGNAT, documentation, multicast, and reserved
+/// addresses are rejected by default and stay rejected with the opt-in
+/// (they are never a usable endpoint). A unique-local (ULA) address is
+/// rejected by default but allowed with the opt-in, like RFC1918.
+#[tokio::test]
+async fn test_client_rejects_link_local_and_ula_addresses() {
+    for url in [
+        "http://169.254.10.20/",
+        "http://[fe80::1]/",
+        "http://100.64.0.1/",
+        "http://192.0.2.1/",
+        "http://198.51.100.1/",
+        "http://203.0.113.1/",
+        "http://224.0.0.1/",
+        "http://[ff02::1]/",
+        "http://240.0.0.1/",
+    ] {
+        let config = RpcClientConfig::new(Duration::from_secs(5));
+        assert!(
+            RpcClient::new(url, config).is_err(),
+            "{url} must be rejected without the opt-in"
+        );
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_err(), "{url} must stay rejected with the opt-in");
+    }
+    // ULA is rejected by default but permitted by the opt-in.
+    let url = "http://[fd00::1]/";
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    assert!(RpcClient::new(url, config).is_err());
+    assert!(RpcClient::new(url, test_config(Duration::from_secs(5))).is_ok());
+}
+
+/// The cloud metadata address is rejected even with the private-endpoint
+/// opt-in: the opt-in never opens that address.
+#[tokio::test]
+async fn test_client_rejects_metadata_address_even_with_opt_in() {
+    for url in ["http://169.254.169.254/", "http://169.254.169.254:80/"] {
+        let config = RpcClientConfig::new(Duration::from_secs(5));
+        assert!(
+            RpcClient::new(url, config).is_err(),
+            "{url} must be rejected without the opt-in"
+        );
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_err(), "{url} must stay rejected with the opt-in");
+    }
+}
+
+/// An IPv4-mapped IPv6 loopback is the loopback address it embeds.
+#[tokio::test]
+async fn test_client_rejects_ipv4_mapped_loopback() {
+    let url = "http://[::ffff:127.0.0.1]/";
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    assert!(RpcClient::new(url, config).is_err());
+    let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+    assert!(client.is_ok(), "{url} must build with the opt-in");
+}
+
+/// Unusual IPv4 spellings (hex, octal, integer, short form) all parse
+/// to the same loopback address and are rejected the same way.
+#[tokio::test]
+async fn test_client_rejects_unusual_ipv4_spellings() {
+    for url in [
+        "http://0x7f000001/",
+        "http://0177.0.0.1/",
+        "http://2130706433/",
+        "http://127.1/",
+    ] {
+        let config = RpcClientConfig::new(Duration::from_secs(5));
+        assert!(
+            RpcClient::new(url, config).is_err(),
+            "{url} must be rejected without the opt-in"
+        );
+        let client = RpcClient::new(url, test_config(Duration::from_secs(5)));
+        assert!(client.is_ok(), "{url} must build with the opt-in");
+    }
+}
+
+/// `localhost` resolves to loopback on this machine, so it needs the
+/// opt-in — and with the opt-in a live call through the hostname
+/// reaches the loopback mock.
+#[tokio::test]
+async fn test_localhost_resolves_to_loopback_and_needs_opt_in() {
+    let config = RpcClientConfig::new(Duration::from_secs(5));
+    assert!(RpcClient::new("http://localhost:8080/", config).is_err());
+    assert!(RpcClient::new(
+        "http://localhost:8080/",
+        test_config(Duration::from_secs(5))
+    )
+    .is_ok());
+
+    let mut server = mockito::Server::new_async().await;
+    let port = server.socket_address().port();
+    let mock = server
+        .mock("POST", "/")
+        .match_header("content-type", "application/json")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "healthy" }
+        })))
+        .create_async()
+        .await;
+    let client = RpcClient::new(
+        &format!("http://localhost:{port}/"),
+        test_config(Duration::from_secs(5)),
+    )
+    .expect("localhost client builds with the opt-in");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(
+        result.is_ok(),
+        "call via localhost must succeed: {result:?}"
+    );
+    mock.assert_async().await;
+}
+
+/// A redirect from an IP-literal origin to the `localhost` hostname is
+/// a different host and is rejected before the target is contacted.
+#[tokio::test]
+async fn test_redirect_to_localhost_hostname_is_cross_host() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_port = target.socket_address().port();
+    let redirect = origin
+        .mock("POST", "/")
+        .with_status(302)
+        .with_header(
+            "location",
+            format!("http://localhost:{target_port}/").as_str(),
+        )
+        .create_async()
+        .await;
+    let target_mock = target
+        .mock("POST", "/")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+    let target_get = target
+        .mock("GET", "/")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&origin.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_err(), "cross-host redirect must be rejected");
+    let err = result.err().unwrap().to_string();
+    assert!(
+        err.contains("different host"),
+        "error must name the cross-host rejection, got: {err}"
+    );
+    redirect.assert_async().await;
+    target_mock.assert_async().await;
+    target_get.assert_async().await;
+}
+
+/// A redirect to the same host on a different port is followed: the
+/// host is what the policy compares, not the port.
+#[tokio::test]
+async fn test_redirect_same_host_different_port_is_followed() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_url = format!("{}/target", target.url());
+    let redirect = origin
+        .mock("POST", "/")
+        .with_status(302)
+        .with_header("location", target_url.as_str())
+        .create_async()
+        .await;
+    // reqwest converts POST to GET when following a 302.
+    let target_mock = target
+        .mock("GET", "/target")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "healthy" }
+        })))
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&origin.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(
+        result.is_ok(),
+        "same-host redirect must be followed: {result:?}"
+    );
+    redirect.assert_async().await;
+    target_mock.assert_async().await;
+}
+
+/// A redirect to a public host is still a different host and is
+/// rejected: the policy is same-host-only, not same-validity.
+#[tokio::test]
+async fn test_redirect_to_public_host_is_rejected() {
+    let mut server = mockito::Server::new_async().await;
+    let redirect = server
+        .mock("POST", "/")
+        .with_status(302)
+        .with_header("location", "http://example.com/")
+        .create_async()
+        .await;
+    let client =
+        RpcClient::new(&server.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_err(), "cross-host redirect must be rejected");
+    let err = result.err().unwrap().to_string();
+    assert!(
+        err.contains("different host"),
+        "error must name the cross-host rejection, got: {err}"
+    );
+    redirect.assert_async().await;
+}
+
+/// A self-redirect loop stops at the hop budget: 10 redirects are
+/// followed (1 POST + 10 GETs) and the 11th is rejected with a
+/// distinct too-many-redirects error.
+#[tokio::test]
+async fn test_redirect_loop_stops_at_hop_budget() {
+    let mut server = mockito::Server::new_async().await;
+    let self_url = server.url();
+    let post = server
+        .mock("POST", "/")
+        .expect(1)
+        .with_status(302)
+        .with_header("location", self_url.as_str())
+        .create_async()
+        .await;
+    let get = server
+        .mock("GET", "/")
+        .expect(10)
+        .with_status(302)
+        .with_header("location", self_url.as_str())
+        .create_async()
+        .await;
+    let client =
+        RpcClient::new(&server.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_err(), "redirect loop must fail");
+    let err = result.err().unwrap().to_string();
+    assert!(
+        err.contains("too many redirects"),
+        "error must name the hop budget, got: {err}"
+    );
+    post.assert_async().await;
+    get.assert_async().await;
+}
+
+/// A chain of 11 distinct same-host redirects exceeds the 10-hop
+/// budget: the 11th redirect is rejected and the 11th hop is never
+/// contacted.
+#[tokio::test]
+async fn test_redirect_chain_longer_than_budget_is_rejected() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let mut mocks = Vec::new();
+    for i in 0..11usize {
+        let next = format!("{base}/r{}", i + 1);
+        let m = if i == 0 {
+            server
+                .mock("POST", "/r0")
+                .with_status(302)
+                .with_header("location", next.as_str())
+                .create_async()
+                .await
+        } else {
+            server
+                .mock("GET", format!("/r{i}").as_str())
+                .with_status(302)
+                .with_header("location", next.as_str())
+                .create_async()
+                .await
+        };
+        mocks.push(m);
+    }
+    // The 11th hop answers 200 — it must never be reached.
+    let final_mock = server
+        .mock("GET", "/r11")
+        .expect(0)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "healthy" }
+        })))
+        .create_async()
+        .await;
+    let client = RpcClient::new(&format!("{base}/r0"), test_config(Duration::from_secs(5)))
+        .expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_err(), "over-budget chain must fail");
+    let err = result.err().unwrap().to_string();
+    assert!(
+        err.contains("too many redirects"),
+        "error must name the hop budget, got: {err}"
+    );
+    for m in mocks {
+        m.assert_async().await;
+    }
+    final_mock.assert_async().await;
+}
+
+/// The connectivity probe against a loopback URL without the opt-in
+/// fails at validation and makes zero requests.
+#[tokio::test]
+async fn test_connectivity_to_loopback_fails_without_requests() {
+    let mut server = mockito::Server::new_async().await;
+    let get = server
+        .mock("GET", "/")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+    let result = miyo_rpc::diagnostics::http_connectivity_check(
+        &server.url(),
+        Duration::from_secs(5),
+        "miyo-rpc/test",
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(result.status, CheckStatus::Fail);
+    let message = result.error_message.clone().unwrap_or_default();
+    assert!(
+        message.contains("loopback"),
+        "error must name the loopback rejection, got: {message}"
+    );
+    get.assert_async().await;
+}
+
+/// The connectivity probe follows a redirect only within the same
+/// host: a hop to the `localhost` hostname is rejected and the target
+/// is never contacted.
+#[tokio::test]
+async fn test_connectivity_redirect_to_other_host_fails_without_contact() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_port = target.socket_address().port();
+    let redirect = origin
+        .mock("GET", "/")
+        .with_status(302)
+        .with_header(
+            "location",
+            format!("http://localhost:{target_port}/ok").as_str(),
+        )
+        .create_async()
+        .await;
+    let target_mock = target
+        .mock("GET", "/ok")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+    let result = miyo_rpc::diagnostics::http_connectivity_check(
+        &origin.url(),
+        Duration::from_secs(5),
+        "miyo-rpc/test",
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(result.status, CheckStatus::Fail);
+    let message = result.error_message.clone().unwrap_or_default();
+    assert!(
+        message.contains("different host"),
+        "error must name the cross-host rejection, got: {message}"
+    );
+    redirect.assert_async().await;
+    target_mock.assert_async().await;
+}
+
+/// A full run against an origin that redirects every request to
+/// another host fails every check, and the redirect target is never
+/// contacted.
+#[tokio::test]
+async fn test_full_run_against_redirecting_origin_fails_all_checks() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_port = target.socket_address().port();
+    let target_url = format!("http://localhost:{target_port}/");
+    let redirect_get = origin
+        .mock("GET", "/")
+        .expect_at_least(1)
+        .with_status(302)
+        .with_header("location", target_url.as_str())
+        .create_async()
+        .await;
+    let redirect_post = origin
+        .mock("POST", "/")
+        .expect_at_least(1)
+        .with_status(302)
+        .with_header("location", target_url.as_str())
+        .create_async()
+        .await;
+    let target_get = target
+        .mock("GET", "/")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+    let target_post = target
+        .mock("POST", "/")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+
+    let report = DiagnosticReport::run_all_with_config(
+        &origin.url(),
+        test_config(Duration::from_secs(5)),
+        None,
+        1,
+    )
+    .await;
+    assert_eq!(report.summary.failed as usize, report.checks.len());
+    assert!(
+        report.checks.iter().all(|c| c.status == CheckStatus::Fail),
+        "every check must fail on a redirecting origin"
+    );
+    redirect_get.assert_async().await;
+    redirect_post.assert_async().await;
+    target_get.assert_async().await;
+    target_post.assert_async().await;
+}
+
+/// With the opt-in, a full run against a healthy mock passes: the
+/// guard changes what is rejected, not what a legitimate local run
+/// reports.
+#[tokio::test]
+async fn test_opt_in_run_passes_against_mock() {
+    let mut server = mockito::Server::new_async().await;
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .create_async()
+        .await;
+    server
+        .mock("POST", "/")
+        .match_header("content-type", "application/json")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "healthy",
+                "latestLedger": 51583040,
+                "oldestLedger": 51565760,
+                "ledgerRetentionWindow": 17281
+            }
+        })))
+        .create_async()
+        .await;
+    let report = DiagnosticReport::run_all_with_config(
+        &server.url(),
+        test_config(Duration::from_secs(5)),
+        Some("getHealth"),
+        1,
+    )
+    .await;
+    assert_eq!(report.summary.failed, 0);
+    let health = report
+        .checks
+        .iter()
+        .find(|c| c.name == "getHealth")
+        .expect("getHealth present");
+    assert_eq!(health.status, CheckStatus::Pass);
+}
+
+/// Error output never leaks URL credentials or query secrets: a run
+/// against a loopback URL carrying both fails at the connection, and
+/// every output surface redacts them.
+#[tokio::test]
+async fn test_error_output_never_leaks_credentials() {
+    let url_with_secret = "http://user:secret@127.0.0.1:1/?api_key=leaked";
+    let report = DiagnosticReport::run_all_with_config(
+        url_with_secret,
+        test_config(Duration::from_secs(5)),
+        None,
+        1,
+    )
+    .await;
+    assert_eq!(report.summary.failed as usize, report.checks.len());
+
+    let human = miyo_rpc::output::format_human(&report);
+    let json = miyo_rpc::output::format_json(&report).expect("json serializes");
+    for surface in [&human, &json] {
+        assert!(
+            !surface.contains("secret"),
+            "output leaks the userinfo password: {surface}"
+        );
+        assert!(
+            !surface.contains("leaked"),
+            "output leaks the query secret: {surface}"
+        );
+        assert!(
+            surface.contains("REDACTED"),
+            "output should carry REDACTED: {surface}"
+        );
+    }
+}
+
+/// A server-controlled `Location` carrying credentials is sanitized
+/// before it enters the report, in the no-follow-redirects branch.
+#[tokio::test]
+async fn test_connectivity_redirect_location_is_sanitized() {
+    let mut server = mockito::Server::new_async().await;
+    let port = server.socket_address().port();
+    let location = format!("http://user:secret@127.0.0.1:{port}/ok?api_key=leaked");
+    let redirect = server
+        .mock("GET", "/")
+        .with_status(302)
+        .with_header("location", location.as_str())
+        .create_async()
+        .await;
+    let result = miyo_rpc::diagnostics::http_connectivity_check(
+        &server.url(),
+        Duration::from_secs(5),
+        "miyo-rpc/test",
+        false,
+        true,
+    )
+    .await;
+    assert_eq!(result.status, CheckStatus::Fail);
+    assert_eq!(result.http_status, Some(302));
+    let details = result.details.clone().expect("details present");
+    let stored = details
+        .get("redirect_location")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    assert!(
+        !stored.contains("secret"),
+        "Location leaks password: {stored}"
+    );
+    assert!(
+        !stored.contains("leaked"),
+        "Location leaks query secret: {stored}"
+    );
+    assert!(
+        stored.contains("REDACTED"),
+        "Location should be redacted: {stored}"
+    );
+    let evidence = result.evidence.clone().unwrap_or_default();
+    assert!(
+        !evidence.contains("secret"),
+        "evidence leaks password: {evidence}"
+    );
+    assert!(
+        !evidence.contains("leaked"),
+        "evidence leaks query secret: {evidence}"
+    );
+    redirect.assert_async().await;
+}
+
+/// A 307 to the same host preserves the method and body: the target
+/// receives the original JSON-RPC POST.
+#[tokio::test]
+async fn test_307_same_host_preserves_body() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_url = format!("{}/rpc", target.url());
+    let redirect = origin
+        .mock("POST", "/")
+        .with_status(307)
+        .with_header("location", target_url.as_str())
+        .create_async()
+        .await;
+    let target_mock = target
+        .mock("POST", "/rpc")
+        .match_body(mockito::Matcher::Regex(
+            r#""method":"getHealth""#.to_string(),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "healthy" }
+        })))
+        .create_async()
+        .await;
+    let client =
+        RpcClient::new(&origin.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_ok(), "same-host 307 must be followed: {result:?}");
+    redirect.assert_async().await;
+    target_mock.assert_async().await;
+}
+
+/// A 307 to another host is rejected before the request body is sent
+/// to that host: the target mock sees zero requests.
+#[tokio::test]
+async fn test_307_cross_host_rejected_before_body_sent() {
+    let mut origin = mockito::Server::new_async().await;
+    let mut target = mockito::Server::new_async().await;
+    let target_port = target.socket_address().port();
+    let redirect = origin
+        .mock("POST", "/")
+        .with_status(307)
+        .with_header(
+            "location",
+            format!("http://localhost:{target_port}/rpc").as_str(),
+        )
+        .create_async()
+        .await;
+    let target_mock = target
+        .mock("POST", "/rpc")
+        .expect(0)
+        .with_status(200)
+        .create_async()
+        .await;
+    let client =
+        RpcClient::new(&origin.url(), test_config(Duration::from_secs(5))).expect("client builds");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(result.is_err(), "cross-host 307 must be rejected");
+    let err = result.err().unwrap().to_string();
+    assert!(
+        err.contains("different host"),
+        "error must name the cross-host rejection, got: {err}"
+    );
+    redirect.assert_async().await;
+    target_mock.assert_async().await;
 }

@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod network;
 pub mod output;
+pub mod url_guard;
 
 pub use batch::{
     compute_summary, format_batch_human, format_batch_json, parse_endpoints, parse_endpoints_file,
@@ -32,6 +33,7 @@ pub use network::{decode_contract_id, encode_contract_id, known_networks, networ
 pub use output::{
     colors_enabled, format_human, format_human_with_color, format_json, sanitize_url,
 };
+pub use url_guard::{validate_url, validate_url_sync, GuardOptions, ValidatedEndpoint};
 
 /// Schema version for machine-readable JSON reports. Bumped (major) when the
 /// JSON structure changes in a non-backwards-compatible way: a field is removed,

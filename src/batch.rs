@@ -13,8 +13,10 @@
 //!   (1 MiB), checked via metadata before any content is read (audit F5).
 //! - `--runs` per endpoint is clamped to `[1, 10]`.
 
+use crate::client::RpcClientConfig;
 use crate::diagnostics::DiagnosticReport;
 use crate::output::{format_json, sanitize_url};
+use crate::url_guard::{blocked_reason, validate_url, GuardOptions};
 use crate::SCHEMA_VERSION;
 use crate::VERSION;
 use serde::{Deserialize, Serialize};
@@ -160,6 +162,14 @@ pub fn parse_endpoints_file(path: &str) -> Result<Vec<String>, BatchParseError> 
 /// via [`crate::output::sanitize_url`]. This separation prevents credential
 /// loss: sanitizing before the HTTP request turns embedded credentials into
 /// `REDACTED` placeholders, breaking authentication.
+///
+/// This is a cheap synchronous pre-check only: it verifies scheme and host
+/// presence and rejects IP-literal hosts that are not public endpoints
+/// (loopback, private, link-local, metadata, …). Domain hosts are NOT
+/// resolved here — full validation, including DNS resolution and the
+/// same public-endpoint rule, happens per endpoint inside [`run_batch`],
+/// where it can run without blocking. Batch has no private-endpoint
+/// opt-out: a line that fails full validation is an invalid entry.
 pub fn validate_endpoint(url: &str) -> Result<String, BatchParseError> {
     let parsed = Url::parse(url)
         .map_err(|e| BatchParseError(format!("'{}': not a valid URL ({e})", sanitize_url(url))))?;
@@ -175,9 +185,34 @@ pub fn validate_endpoint(url: &str) -> Result<String, BatchParseError> {
             sanitize_url(url)
         )));
     }
+    // The URL parser normalizes unusual IPv4 spellings (hex, octal,
+    // integer, short forms) into the real address before we see it, so
+    // classifying the parsed address closes those spellings too.
+    if let Some(host) = parsed.host() {
+        let ip = match host {
+            url::Host::Ipv4(ip) => Some(std::net::IpAddr::V4(ip)),
+            url::Host::Ipv6(ip) => Some(std::net::IpAddr::V6(ip)),
+            url::Host::Domain(_) => None,
+        };
+        if let Some(ip) = ip {
+            if let Some(reason) = blocked_reason(ip, false) {
+                return Err(BatchParseError(format!(
+                    "'{}': host is not a public endpoint ({reason})",
+                    sanitize_url(url)
+                )));
+            }
+        }
+    }
     // Return the original URL for network requests; sanitization happens
     // at output time to preserve embedded credentials for authentication.
     Ok(url.to_string())
+}
+
+/// The client configuration for one batch endpoint: the batch timeout
+/// plus the batch `--no-follow-redirects` flag. Private endpoints are
+/// never allowed in batch, so `allow_private` stays at its default.
+fn batch_client_config(timeout: Duration, no_follow_redirects: bool) -> RpcClientConfig {
+    RpcClientConfig::new(timeout).with_follow_redirects(!no_follow_redirects)
 }
 
 /// Compute aggregate counts + exit code from batch entries (pure, testable).
@@ -251,8 +286,11 @@ fn empty_report(runs: usize, exit_code: u8) -> BatchReport {
 
 /// Diagnose every endpoint in `args.file` with bounded concurrency.
 ///
-/// Reuse happens entirely through `DiagnosticReport::run_all` + `format_json`
-/// — no check logic is duplicated here.
+/// The checks run through `DiagnosticReport::run_all_with_validated` and
+/// `format_json` — no check logic is duplicated here. Each endpoint is
+/// fully validated (DNS included) inside its task before any request is
+/// made; a line that fails validation is recorded as an invalid entry,
+/// never probed.
 pub async fn run_batch(args: &crate::BatchArgs) -> BatchReport {
     // A non-built-in --method names an arbitrary probe, which only the
     // single-endpoint path supports: as a filter it would silently skip
@@ -298,25 +336,54 @@ pub async fn run_batch(args: &crate::BatchArgs) -> BatchReport {
         let sem = Arc::clone(&sem);
         let method = args.method.clone();
         let net = args.expected_network.clone();
+        let no_follow_redirects = args.no_follow_redirects;
         let handle = set.spawn(async move {
             let _permit = sem.acquire().await.expect("semaphore closed");
             let entry = match res {
                 Ok(url) => {
-                    let mut report =
-                        DiagnosticReport::run_all(&url, timeout, method.as_deref(), runs).await;
-                    if let Some(expected) = net.as_deref() {
-                        report.enforce_expected_network(Some(expected));
-                    }
-                    // Reuse the single-endpoint serializer so the per-endpoint
-                    // JSON shape is identical to `check --output json`.
-                    let value = format_json(&report)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-                    BatchEntry {
-                        endpoint: sanitize_url(&url),
-                        valid: true,
-                        report: value,
-                        error: None,
+                    // Full validation (DNS included) before any request:
+                    // batch never allows private endpoints, and a line
+                    // that fails here is invalid, not diagnosed.
+                    match validate_url(
+                        &url,
+                        &GuardOptions {
+                            allow_private: false,
+                        },
+                    )
+                    .await
+                    {
+                        Ok(validated) => {
+                            let config = batch_client_config(timeout, no_follow_redirects);
+                            let mut report = DiagnosticReport::run_all_with_validated(
+                                &validated,
+                                config,
+                                method.as_deref(),
+                                runs,
+                                None,
+                                None,
+                            )
+                            .await;
+                            if let Some(expected) = net.as_deref() {
+                                report.enforce_expected_network(Some(expected));
+                            }
+                            // Reuse the single-endpoint serializer so the per-endpoint
+                            // JSON shape is identical to `check --output json`.
+                            let value = format_json(&report)
+                                .ok()
+                                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                            BatchEntry {
+                                endpoint: sanitize_url(&url),
+                                valid: true,
+                                report: value,
+                                error: None,
+                            }
+                        }
+                        Err(e) => BatchEntry {
+                            endpoint: sanitize_url(&raw),
+                            valid: false,
+                            report: None,
+                            error: Some(e.to_string()),
+                        },
                     }
                 }
                 Err(e) => BatchEntry {
@@ -460,6 +527,20 @@ mod tests {
         assert!(validate_endpoint("ftp://nope.com").is_err());
         assert!(validate_endpoint("not a url").is_err());
         assert!(validate_endpoint("https://").is_err()); // no host
+    }
+
+    #[test]
+    fn test_batch_client_config_redirect_flag() {
+        // Configuration-level coverage only: a behavioral integration
+        // test is not possible with loopback mocks, because batch
+        // rejects loopback origins before any request is made.
+        let timeout = Duration::from_secs(15);
+        let no_follow = batch_client_config(timeout, true);
+        assert!(!no_follow.follow_redirects);
+        assert!(!no_follow.allow_private);
+        let follow = batch_client_config(timeout, false);
+        assert!(follow.follow_redirects);
+        assert!(!follow.allow_private);
     }
 
     #[test]

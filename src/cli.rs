@@ -105,6 +105,16 @@ pub struct CheckArgs {
     #[arg(long)]
     pub no_follow_redirects: bool,
 
+    /// Allow loopback, private (RFC1918), and unique-local (ULA)
+    /// endpoints, for local development against a nearby RPC endpoint.
+    /// Default: such targets are rejected before any request is made.
+    /// Cloud metadata addresses (including 169.254.169.254) stay
+    /// blocked even with this flag, and the redirect policy is
+    /// unchanged (same-host only, no https downgrade). Never use this
+    /// with URLs from untrusted sources.
+    #[arg(long)]
+    pub allow_private_endpoints: bool,
+
     /// Contract ID (strkey `C...`) whose instance and code TTL to check.
     /// The `contractTtl` check only runs when this is given; without it
     /// the check is absent from the report (default runs keep 13 checks).
@@ -156,6 +166,12 @@ pub struct BatchArgs {
     /// Maximum endpoints to diagnose concurrently (default: 8, clamped to [1, 32]).
     #[arg(long, default_value_t = 8)]
     pub concurrency: usize,
+
+    /// Do not follow HTTP redirects (default: follow redirects).
+    /// When set, a 3xx response is reported in the check result instead
+    /// of being followed to a different host.
+    #[arg(long)]
+    pub no_follow_redirects: bool,
 
     /// Validate each endpoint's `getNetwork` passport against a known network.
     #[arg(long, value_name = "NETWORK")]
