@@ -6,6 +6,30 @@
 
 use std::process::Command;
 
+/// Build a mock response body that echoes the request's JSON-RPC `id`.
+///
+/// The client allocates a fresh request id per call, so a static
+/// `"id": 1` body only matches the first call from a client. The template
+/// keeps its fixed payload; only an existing `id` is rewritten from the
+/// incoming request.
+fn echo_id_body(template: serde_json::Value) -> impl Fn(&mockito::Request) -> Vec<u8> {
+    move |req: &mockito::Request| {
+        let mut body = template.clone();
+        let req_id = req
+            .body()
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+            .and_then(|v| v.get("id").cloned())
+            .unwrap_or(serde_json::Value::from(1));
+        if let serde_json::Value::Object(map) = &mut body {
+            if map.contains_key("id") {
+                map.insert("id".to_string(), req_id);
+            }
+        }
+        serde_json::to_vec(&body).expect("valid JSON")
+    }
+}
+
 /// Path to the compiled `miyo-rpc` binary, provided by cargo's test harness.
 const BIN: &str = env!("CARGO_BIN_EXE_miyo-rpc");
 
@@ -406,7 +430,7 @@ fn get_events_mock_server() -> mockito::ServerGuard {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(r#"{"jsonrpc":"2.0","id":1,"result":{"events":[],"latestLedger":2002985,"oldestLedger":2002900}}"#)
+        .with_body_from_request(echo_id_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"events":[],"latestLedger":2002985,"oldestLedger":2002900}})))
         .create();
     server
 }
@@ -510,7 +534,7 @@ fn get_ledgers_mock_server() -> mockito::ServerGuard {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(r#"{"jsonrpc":"2.0","id":1,"result":{"ledgers":[{"hash":"abc","sequence":5841158,"ledgerCloseTime":"1763726400"}],"latestLedger":5841158,"oldestLedger":5720199,"cursor":"5841158"}}"#)
+        .with_body_from_request(echo_id_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"ledgers":[{"hash":"abc","sequence":5841158,"ledgerCloseTime":"1763726400"}],"latestLedger":5841158,"oldestLedger":5720199,"cursor":"5841158"}})))
         .create();
     server
 }
@@ -567,7 +591,7 @@ fn get_transactions_mock_server() -> mockito::ServerGuard {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(r#"{"jsonrpc":"2.0","id":1,"result":{"transactions":[{"status":"SUCCESS","hash":"abc","ledger":5841158,"createdAt":"1763726400","applicationOrder":1,"feeCharged":"100","operationCount":1,"envelopeXdr":"AAAAAQ==","resultXdr":"AAAAAAAAAAGQAAAAAAAAAA","resultMetaXdr":"AAAAAA=="}],"latestLedger":5841158,"oldestLedger":5720199,"cursor":"5841158-0000000001"}}"#)
+        .with_body_from_request(echo_id_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"transactions":[{"status":"SUCCESS","hash":"abc","ledger":5841158,"createdAt":"1763726400","applicationOrder":1,"feeCharged":"100","operationCount":1,"envelopeXdr":"AAAAAQ==","resultXdr":"AAAAAAAAAAGQAAAAAAAAAA","resultMetaXdr":"AAAAAA=="}],"latestLedger":5841158,"oldestLedger":5720199,"cursor":"5841158-0000000001"}})))
         .create();
     server
 }
@@ -851,18 +875,15 @@ fn test_warn_only_run_exits_zero() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(
-            serde_json::to_string(&serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {
-                    "id": "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984",
-                    "sequence": 5841158,
-                    "closeTime": "1765223032"
-                }
-            }))
-            .expect("valid JSON"),
-        )
+        .with_body_from_request(echo_id_body(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "id": "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984",
+                "sequence": 5841158,
+                "closeTime": "1765223032"
+            }
+        })))
         .create();
 
     let output = Command::new(BIN)
@@ -1040,4 +1061,163 @@ fn test_check_help_lists_min_retention() {
         stdout.contains("--min-retention"),
         "check --help should list --min-retention, got: {stdout}"
     );
+}
+
+// ────────────────────────────
+// Zero runs are a usage error
+// ────────────────────────────
+
+#[test]
+fn test_check_runs_zero_rejected() {
+    // Zero runs execute nothing and must be a usage error (exit 2),
+    // rejected before any network request is made. The mock server
+    // expects zero requests of either kind to prove that.
+    let mut server = mockito::Server::new();
+    let url = server.url();
+    let post = server.mock("POST", "/").expect(0).create();
+    let get = server.mock("GET", "/").expect(0).create();
+    let output = Command::new(BIN)
+        .args(["check", "--url", &url, "--runs", "0"])
+        .output()
+        .expect("failed to execute miyo-rpc check");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "--runs 0 should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("greater than 0"),
+        "stderr should mention the bound, got: {stderr}"
+    );
+    post.assert();
+    get.assert();
+}
+
+#[test]
+fn test_batch_runs_zero_rejected() {
+    // Same guard on the batch path: zero runs is a usage error (exit 2)
+    // before any endpoint is contacted.
+    let mut server = mockito::Server::new();
+    let url = server.url();
+    let post = server.mock("POST", "/").expect(0).create();
+    let get = server.mock("GET", "/").expect(0).create();
+    let path = write_endpoints_file("miyo_batch_cli_runs0.txt", &format!("{url}\n"));
+    let output = Command::new(BIN)
+        .args(["batch", "--file", path.to_str().unwrap(), "--runs", "0"])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "batch --runs 0 should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("greater than 0"),
+        "stderr should mention the bound, got: {stderr}"
+    );
+    post.assert();
+    get.assert();
+}
+
+// ────────────────────────────
+// Batch rejects non-built-in methods
+// ────────────────────────────
+
+#[test]
+fn test_batch_unknown_method_rejected() {
+    // A non-built-in --method in batch must be a usage error (exit 2):
+    // batch cannot probe arbitrary methods, so accepting one would
+    // silently skip the probe and report the endpoint healthy. The
+    // mock server expects zero requests to prove the rejection happens
+    // before any network work.
+    let mut server = mockito::Server::new();
+    let url = server.url();
+    let post = server.mock("POST", "/").expect(0).create();
+    let get = server.mock("GET", "/").expect(0).create();
+    let path = write_endpoints_file("miyo_batch_cli_badmethod.txt", &format!("{url}\n"));
+    let output = Command::new(BIN)
+        .args([
+            "batch",
+            "--file",
+            path.to_str().unwrap(),
+            "--method",
+            "getNope",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "batch --method getNope should exit with code 2"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not a built-in method"),
+        "stderr should name the problem, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("only by 'check'"),
+        "stderr should point at the supported path, got: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("healthy"),
+        "no healthy verdict may be printed, got: {stdout}"
+    );
+    post.assert();
+    get.assert();
+}
+
+// ────────────────────────────
+// Batch accepts the httpConnectivity filter
+// ────────────────────────────
+
+#[test]
+fn test_batch_method_http_connectivity_accepted() {
+    // `httpConnectivity` is a built-in diagnostic check, not an
+    // arbitrary JSON-RPC method, so batch must accept it: the
+    // connectivity probe runs for every endpoint and a reachable
+    // endpoint exits 0. Only the GET probe runs (every JSON-RPC check
+    // is skipped), so the mock only needs to answer GET.
+    let mut server = mockito::Server::new();
+    let url = server.url();
+    let get = server.mock("GET", "/").with_status(200).expect(1).create();
+    let post = server.mock("POST", "/").expect(0).create();
+    let path = write_endpoints_file("miyo_batch_cli_httpconn.txt", &format!("{url}\n"));
+    let output = Command::new(BIN)
+        .args([
+            "batch",
+            "--file",
+            path.to_str().unwrap(),
+            "--method",
+            "httpConnectivity",
+        ])
+        .output()
+        .expect("failed to execute miyo-rpc batch");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        output.status.success(),
+        "batch --method httpConnectivity should exit 0 on a reachable endpoint, got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[PASS]"),
+        "endpoint should be marked PASS, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("1 passed, 0 failed"),
+        "the connectivity check should pass with no failures, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("1 healthy"),
+        "endpoint should count as healthy, got: {stdout}"
+    );
+    get.assert();
+    post.assert();
 }

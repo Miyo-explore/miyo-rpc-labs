@@ -8,11 +8,37 @@ use miyo_rpc::{
     RpcClientConfig, TtlCheckConfig,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Helper: serialize a JSON value into a body string for mockito's `with_body`.
 fn json_body(v: Value) -> String {
     serde_json::to_string(&v).expect("valid JSON")
+}
+
+/// Build a mock response body that echoes the request's JSON-RPC `id`.
+///
+/// The client allocates a fresh request id per call, so a static
+/// `"id": 1` body only matches the first call from a client. The template
+/// keeps its fixed payload; only an existing `id` is rewritten from the
+/// incoming request (a template without `id` is left alone, so
+/// malformed-envelope fixtures keep their shape).
+fn echo_id_body(template: Value) -> impl Fn(&mockito::Request) -> Vec<u8> {
+    move |req: &mockito::Request| {
+        let mut body = template.clone();
+        let req_id = req
+            .body()
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+            .and_then(|v| v.get("id").cloned())
+            .unwrap_or(Value::from(1));
+        if let Value::Object(map) = &mut body {
+            if map.contains_key("id") {
+                map.insert("id".to_string(), req_id);
+            }
+        }
+        serde_json::to_vec(&body).expect("valid JSON")
+    }
 }
 
 // ────────────────────────────
@@ -30,7 +56,7 @@ async fn test_get_health_success() {
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -160,7 +186,7 @@ async fn test_json_rpc_error_method_not_found() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {
@@ -225,7 +251,7 @@ async fn test_missing_result_field() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1
         })))
@@ -255,7 +281,7 @@ async fn test_type_mismatch_in_result() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -402,7 +428,7 @@ async fn test_json_rpc_error_data_truncation_multibyte_boundary() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32000, "message": "boom", "data": data}
@@ -500,7 +526,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -520,7 +546,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -539,7 +565,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -560,7 +586,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -583,7 +609,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -607,7 +633,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -628,7 +654,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -652,7 +678,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -670,15 +696,14 @@ async fn test_report_all_success() {
     // two fee objects plus latestLedger.
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getFeeStats",
             "params": null
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -706,15 +731,14 @@ async fn test_report_all_success() {
     // exactly {"hash": <that hash>}.
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getTransaction",
             "params": {"hash": "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984"}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -743,7 +767,7 @@ async fn test_report_all_success() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -937,7 +961,7 @@ async fn test_report_all_json_rpc_errors() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {
@@ -979,7 +1003,7 @@ async fn test_report_method_filter() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -1017,7 +1041,7 @@ async fn test_json_output_format() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -1059,7 +1083,7 @@ async fn test_human_output_format() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -1463,7 +1487,7 @@ async fn test_redirect_followed_by_default() {
         .mock("GET", "/target")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -1508,7 +1532,7 @@ async fn test_redirect_not_followed_with_policy_none() {
         .expect(0)
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": { "status": "healthy" }
@@ -1623,7 +1647,7 @@ async fn test_default_user_agent_sent_on_wire() {
         .match_header("user-agent", expected_ua.as_str())
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": { "status": "healthy" }
@@ -1650,7 +1674,7 @@ async fn test_custom_user_agent_sent_on_wire() {
         .match_header("user-agent", "custom/1.0")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": { "status": "healthy" }
@@ -1690,7 +1714,7 @@ async fn test_report_with_custom_user_agent() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -1792,9 +1816,7 @@ async fn test_multi_run_aggregates_latency() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}}"#,
-        )
+        .with_body_from_request(echo_id_body(json!({"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}})))
         .create();
 
     let report =
@@ -1838,9 +1860,7 @@ async fn test_single_run_skips_latency_stats() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}}"#,
-        )
+        .with_body_from_request(echo_id_body(json!({"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latest_ledger":"00000001"}})))
         .create();
 
     let report =
@@ -1953,7 +1973,7 @@ fn mock_latest_ledger_seq_hash(server: &mut mockito::Server, sequence: u64, id: 
         .expect(1)
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -2024,7 +2044,7 @@ async fn test_ledger_health_large_result_still_warns() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -2429,7 +2449,7 @@ async fn test_get_network_missing_passphrase_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -2662,7 +2682,7 @@ async fn test_batch_all_valid_pass() {
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -2789,7 +2809,7 @@ async fn test_batch_query_credentials_preserved_in_request_sanitized_in_output()
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -3129,7 +3149,7 @@ async fn test_arbitrary_method_named_httpConnectivity_success_does_not_collide()
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1, "result": {"probe": "ok"}
         })))
         .create_async()
@@ -3180,7 +3200,7 @@ async fn test_arbitrary_method_named_httpConnectivity_jsonrpc_error_does_not_col
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "error": {"code": -32601, "message": "Method not found"}
         })))
@@ -3229,7 +3249,7 @@ async fn test_arbitrary_method_named_httpConnectivity_multi_run_aggregation() {
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1, "result": {"run": 1}
         })))
         .expect(1)
@@ -3242,7 +3262,7 @@ async fn test_arbitrary_method_named_httpConnectivity_multi_run_aggregation() {
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "error": {"code": -32601, "message": "Method not found"}
         })))
@@ -3291,7 +3311,7 @@ async fn test_arbitrary_object_result_passes_and_merges_keys() {
         .match_header("content-type", "application/json")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "result": { "ledgers": [1, 2], "count": 2 }
         })))
@@ -3326,7 +3346,7 @@ async fn test_arbitrary_params_are_sent_in_request() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
         ))
         .create_async()
@@ -3348,7 +3368,7 @@ async fn test_arbitrary_array_result() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": [1, 2, 3]}),
         ))
         .create_async()
@@ -3371,7 +3391,9 @@ async fn test_arbitrary_scalar_and_null_results() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({"jsonrpc": "2.0", "id": 1, "result": 42})))
+        .with_body_from_request(echo_id_body(
+            json!({"jsonrpc": "2.0", "id": 1, "result": 42}),
+        ))
         .create_async()
         .await;
     let report = probe(&url, "getNumber", None).await;
@@ -3390,7 +3412,7 @@ async fn test_arbitrary_scalar_and_null_results() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": null}),
         ))
         .create_async()
@@ -3412,7 +3434,7 @@ async fn test_arbitrary_jsonrpc_error_fails() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "error": { "code": -32601, "message": "method not found" }
         })))
@@ -3464,7 +3486,7 @@ async fn test_arbitrary_large_result_is_flagged_truncated() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"blob": big}}),
         ))
         .create_async()
@@ -3490,7 +3512,7 @@ async fn test_arbitrary_runs_aggregation_worst_status_wins() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "error": { "code": -32000, "message": "boom" }
         })))
@@ -3501,7 +3523,7 @@ async fn test_arbitrary_runs_aggregation_worst_status_wins() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
         ))
         .expect(1)
@@ -3529,7 +3551,7 @@ async fn test_arbitrary_missing_result_field_fails() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({"jsonrpc": "2.0", "id": 1})))
+        .with_body_from_request(echo_id_body(json!({"jsonrpc": "2.0", "id": 1})))
         .create_async()
         .await;
 
@@ -3552,7 +3574,7 @@ async fn test_arbitrary_malformed_envelope_fails() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({"id": 1, "result": {"ok": true}})))
+        .with_body_from_request(echo_id_body(json!({"id": 1, "result": {"ok": true}})))
         .create_async()
         .await;
 
@@ -3571,7 +3593,7 @@ async fn test_arbitrary_runs_zero_still_probes() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
         ))
         .expect(1)
@@ -3601,7 +3623,7 @@ async fn test_arbitrary_mode_omits_builtin_checks() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(
+        .with_body_from_request(echo_id_body(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
         ))
         .create_async()
@@ -3632,7 +3654,7 @@ async fn test_arbitrary_no_param_leak_in_output() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "error": { "code": -32000, "message": "denied" }
         })))
@@ -3665,7 +3687,7 @@ async fn test_builtin_method_filter_unchanged() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0", "id": 1,
             "result": { "status": "healthy" }
         })))
@@ -3746,7 +3768,7 @@ fn mock_latest_ledger(server: &mut mockito::Server, sequence: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -3767,7 +3789,7 @@ fn mock_get_events_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -3795,15 +3817,14 @@ async fn test_get_events_request_params_from_latest_ledger() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getEvents",
             "params": {"startLedger": 2002985, "pagination": {"limit": 10}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -3932,7 +3953,7 @@ async fn test_get_events_fails_when_latest_ledger_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -4011,7 +4032,7 @@ async fn test_get_events_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32602, "message": "Invalid params"}
@@ -4043,7 +4064,7 @@ fn mock_get_ledger_entries_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -4070,15 +4091,14 @@ async fn test_get_ledger_entries_request_params_probe_key() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getLedgerEntries",
             "params": {"keys": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="]}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -4188,7 +4208,7 @@ async fn test_get_ledger_entries_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32602, "message": "Invalid params"}
@@ -4220,7 +4240,7 @@ fn mock_get_ledgers_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -4247,15 +4267,14 @@ async fn test_get_ledgers_request_params_from_latest_ledger() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getLedgers",
             "params": {"startLedger": 5841158, "pagination": {"limit": 2}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -4342,7 +4361,7 @@ async fn test_get_ledgers_fails_when_latest_ledger_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -4421,7 +4440,7 @@ async fn test_get_ledgers_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32602, "message": "Invalid params"}
@@ -4453,7 +4472,7 @@ fn mock_get_transactions_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -4480,15 +4499,14 @@ async fn test_get_transactions_request_params_from_latest_ledger() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getTransactions",
             "params": {"startLedger": 5841158, "pagination": {"limit": 2}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -4625,7 +4643,7 @@ async fn test_get_transactions_fails_when_latest_ledger_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -4705,7 +4723,7 @@ async fn test_get_transactions_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32602, "message": "Invalid params"}
@@ -4793,7 +4811,7 @@ fn mock_get_fee_stats_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -4916,7 +4934,7 @@ async fn test_get_fee_stats_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32601, "message": "Method not found"}
@@ -4993,7 +5011,7 @@ fn mock_get_transaction_result(server: &mut mockito::Server, result: Value) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -5021,15 +5039,14 @@ async fn test_get_transaction_request_params_from_latest_ledger() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getTransactions",
             "params": {"startLedger": 5841158, "pagination": {"limit": 2}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -5045,15 +5062,14 @@ async fn test_get_transaction_request_params_from_latest_ledger() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getTransaction",
             "params": {"hash": "9f3308826b666c11df41693b17eddbb68aea9758be0f67fd5df81f6cf5c48984"}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -5210,7 +5226,7 @@ async fn test_get_transaction_fails_when_latest_ledger_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -5256,7 +5272,7 @@ async fn test_get_transaction_fails_when_page_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -5349,7 +5365,7 @@ async fn test_get_transaction_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32602, "message": "Invalid params"}
@@ -5451,7 +5467,7 @@ fn mock_get_network_passphrase(server: &mut mockito::Server, passphrase: &str) {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -5472,7 +5488,7 @@ fn mock_simulate_transaction_result(server: &mut mockito::Server, result: Value)
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -5513,15 +5529,14 @@ async fn test_simulate_transaction_success_testnet() {
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "simulateTransaction",
             "params": {"transaction": miyo_rpc::diagnostics::SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": simulate_success_result()
@@ -5645,7 +5660,7 @@ async fn test_simulate_transaction_fails_when_get_network_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"}
@@ -5765,7 +5780,7 @@ async fn test_simulate_transaction_json_rpc_error_fails() {
         ))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32601, "message": "Method not found"}
@@ -6131,7 +6146,7 @@ fn mock_json_rpc_error(server: &mut mockito::Server, method: &str, code: i32) {
         .match_body(mockito::Matcher::Regex(format!(r#""method":"{method}""#)))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": { "code": code, "message": "mocked provider error" }
@@ -6331,7 +6346,7 @@ async fn test_error_shape_malformed_response() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({"jsonrpc": "2.0", "id": 1})))
+        .with_body_from_request(echo_id_body(json!({"jsonrpc": "2.0", "id": 1})))
         .create();
 
     let report =
@@ -6358,7 +6373,7 @@ async fn test_error_shape_oversized_response() {
         .mock("POST", "/")
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -6496,15 +6511,14 @@ fn mock_get_ledger_entries_key(
 ) -> mockito::Mock {
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getLedgerEntries",
             "params": {"keys": [key]}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {"entries": entries, "latestLedger": TTL_LATEST_LEDGER}
@@ -7018,15 +7032,14 @@ fn mock_retention_ledgers(server: &mut mockito::Server, latest: u64, oldest: Opt
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getLedgers",
             "params": {"startLedger": latest, "pagination": {"limit": 2}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": result
@@ -7042,15 +7055,14 @@ fn mock_retention_ledgers_without_latest(server: &mut mockito::Server, latest: u
 
     server
         .mock("POST", "/")
-        .match_body(mockito::Matcher::Json(json!({
+        .match_body(mockito::Matcher::PartialJson(json!({
             "jsonrpc": "2.0",
-            "id": 1,
             "method": "getLedgers",
             "params": {"startLedger": latest, "pagination": {"limit": 2}}
         })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(json_body(json!({
+        .with_body_from_request(echo_id_body(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
@@ -7413,4 +7425,510 @@ async fn test_retention_window_present_in_default_run() {
     assert_eq!(report.checks.len(), 13);
     let check = find_check(&report, "retentionWindow");
     assert_eq!(check.status, CheckStatus::Pass);
+}
+
+// ────────────────────────────
+// Per-call request ids
+// ────────────────────────────
+
+/// The first request from a fresh client carries id 1.
+#[tokio::test]
+async fn first_request_carries_id_one() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let m = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(r#""id":1,"#.to_string()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let result = client.call::<Value>("getHealth", None).await;
+    assert!(
+        result.is_ok(),
+        "first call should succeed: {:?}",
+        result.err()
+    );
+    m.assert_async().await;
+}
+
+/// Two sequential calls from one client use distinct, increasing ids.
+#[tokio::test]
+async fn sequential_requests_use_increasing_ids() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let m1 = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(r#""id":1,"#.to_string()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .expect(1)
+        .create_async()
+        .await;
+    let m2 = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::Regex(r#""id":2,"#.to_string()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    assert!(
+        client.call::<Value>("getHealth", None).await.is_ok(),
+        "first call should succeed"
+    );
+    assert!(
+        client.call::<Value>("getHealth", None).await.is_ok(),
+        "second call should succeed"
+    );
+    m1.assert_async().await;
+    m2.assert_async().await;
+}
+
+/// Concurrent calls from one client never share an id: five parallel
+/// calls must arrive with ids 1..=5, each exactly once.
+#[tokio::test]
+async fn concurrent_requests_use_distinct_ids() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let mut mocks = Vec::new();
+    for n in 1..=5u64 {
+        let m = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex(format!(r#""id":{n},"#)))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(echo_id_body(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"status": "healthy"}
+            })))
+            .expect(1)
+            .create_async()
+            .await;
+        mocks.push(m);
+    }
+
+    let client = Arc::new(
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client"),
+    );
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let c = Arc::clone(&client);
+        handles.push(tokio::spawn(async move {
+            c.call::<Value>("getHealth", None).await
+        }));
+    }
+    for h in handles {
+        let r = h.await.expect("task");
+        assert!(r.is_ok(), "concurrent call should succeed: {:?}", r.err());
+    }
+    for m in mocks {
+        m.assert_async().await;
+    }
+}
+
+/// A response whose id does not match the request is rejected.
+#[tokio::test]
+async fn mismatched_response_id_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 999,
+            "result": {"status": "healthy"}
+        })))
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let err = client
+        .call::<Value>("getHealth", None)
+        .await
+        .expect_err("mismatched id must fail");
+    assert!(
+        err.to_string().contains("does not match the request id"),
+        "unexpected error: {err}"
+    );
+}
+
+/// A response without an id is rejected.
+#[tokio::test]
+async fn missing_response_id_fails() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "result": {"status": "healthy"}
+        })))
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let err = client
+        .call::<Value>("getHealth", None)
+        .await
+        .expect_err("missing id must fail");
+    assert!(
+        err.to_string().contains("missing 'id'"),
+        "unexpected error: {err}"
+    );
+}
+
+/// A response echoing the request id succeeds.
+#[tokio::test]
+async fn matching_response_id_succeeds() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let (info, result) = client
+        .call::<Value>("getHealth", None)
+        .await
+        .expect("matching id must succeed");
+    assert_eq!(info.status, 200);
+    assert_eq!(
+        result.get("status").and_then(|v| v.as_str()),
+        Some("healthy")
+    );
+}
+
+/// A failed call's error never exposes the request's parameter values.
+#[tokio::test]
+async fn mismatched_response_error_hides_request_params() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_body(json!({
+            "jsonrpc": "2.0",
+            "id": 999,
+            "result": {"ok": true}
+        })))
+        .create_async()
+        .await;
+
+    let client =
+        RpcClient::new(&url, RpcClientConfig::new(Duration::from_secs(5))).expect("client");
+    let err = client
+        .call::<Value>("getNope", Some(json!({"secret": "do-not-leak-value"})))
+        .await
+        .expect_err("mismatched id must fail");
+    assert!(
+        !err.to_string().contains("do-not-leak-value"),
+        "error leaks request params: {err}"
+    );
+}
+
+// ────────────────────────────
+// Simple-check result validation
+// ────────────────────────────
+
+/// Run one built-in check against a mock that answers the single RPC
+/// call with the given `result` value, and return that check's status.
+async fn single_check_status(method: &str, result: Value) -> CheckStatus {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": result
+        })))
+        .create_async()
+        .await;
+    let report = DiagnosticReport::run_all(&url, Duration::from_secs(5), Some(method), 1).await;
+    find_check(&report, method).status
+}
+
+/// Health passes only when `status` is exactly "healthy".
+#[tokio::test]
+async fn health_check_passes_only_on_healthy_status() {
+    assert_eq!(
+        single_check_status("getHealth", json!({"status": "healthy"})).await,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        single_check_status("getHealth", json!({"status": "unhealthy"})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getHealth", json!({})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getHealth", json!({"status": 1})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getHealth", Value::Null).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getHealth", json!("ok")).await,
+        CheckStatus::Fail
+    );
+}
+
+/// Latest-ledger passes only on a numeric `sequence` (number, or a
+/// string that parses as one); anything else fails.
+#[tokio::test]
+async fn latest_ledger_check_requires_numeric_sequence() {
+    assert_eq!(
+        single_check_status("getLatestLedger", json!({"sequence": 2002985})).await,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        single_check_status("getLatestLedger", json!({"sequence": "2002985"})).await,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        single_check_status("getLatestLedger", json!({})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getLatestLedger", json!({"sequence": "abc"})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getLatestLedger", json!({"sequence": 1.5})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getLatestLedger", Value::Null).await,
+        CheckStatus::Fail
+    );
+}
+
+/// Version-info passes only on a non-empty string `version`.
+#[tokio::test]
+async fn version_info_check_requires_non_empty_version() {
+    assert_eq!(
+        single_check_status("getVersionInfo", json!({"version": "23.0.1"})).await,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        single_check_status("getVersionInfo", json!({})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getVersionInfo", json!({"version": ""})).await,
+        CheckStatus::Fail
+    );
+    assert_eq!(
+        single_check_status("getVersionInfo", json!({"version": 23})).await,
+        CheckStatus::Fail
+    );
+}
+
+/// Network-identity validation is unchanged: a passphrase passes, a
+/// missing one fails.
+#[tokio::test]
+async fn network_check_still_requires_passphrase() {
+    assert_eq!(
+        single_check_status(
+            "getNetwork",
+            json!({"passphrase": "Test SDF Network; September 2015"})
+        )
+        .await,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        single_check_status("getNetwork", json!({})).await,
+        CheckStatus::Fail
+    );
+}
+
+// ────────────────────────────
+// Zero runs at the library level
+// ────────────────────────────
+
+/// A library caller passing runs = 0 to the full run must not get a
+/// false-success empty report: the run executes once, like the
+/// arbitrary-probe path already does.
+#[tokio::test]
+async fn full_run_with_zero_runs_executes_one_run() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    server
+        .mock("GET", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .create();
+    server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(echo_id_body(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"status": "healthy"}
+        })))
+        .create_async()
+        .await;
+
+    let report =
+        DiagnosticReport::run_all(&url, Duration::from_secs(5), Some("getHealth"), 0).await;
+    assert_eq!(report.runs, 1, "runs=0 must execute a single run, not zero");
+    assert!(
+        !report.checks.is_empty(),
+        "runs=0 must not yield an empty report"
+    );
+    assert_eq!(find_check(&report, "getHealth").status, CheckStatus::Pass);
+    assert!(
+        report.summary.ran > 0,
+        "the single run must actually run checks"
+    );
+}
+
+// ────────────────────────────
+// Batch method rejection at the library level
+// ────────────────────────────
+
+/// A batch naming a non-built-in method is rejected before any network
+/// request is made: no endpoint is diagnosed and the exit code is 2.
+#[tokio::test]
+async fn batch_rejects_non_builtin_method_without_requests() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let post = server.mock("POST", "/").expect(0).create_async().await;
+    let get = server.mock("GET", "/").expect(0).create_async().await;
+
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "miyo_diag_batch_badmethod_{}.txt",
+        std::process::id()
+    ));
+    std::fs::write(&path, format!("{url}\n")).unwrap();
+    let args = BatchArgs {
+        file: path.to_str().unwrap().to_string(),
+        output: OutputFormat::Human,
+        timeout_secs: 5,
+        runs: 1,
+        method: Some("getNope".to_string()),
+        concurrency: 8,
+        expected_network: None,
+    };
+    let report = miyo_rpc::run_batch(&args).await;
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(report.summary.exit_code, 2);
+    assert!(
+        report.endpoints.is_empty(),
+        "no endpoint may be diagnosed for a non-built-in method"
+    );
+    post.assert_async().await;
+    get.assert_async().await;
+}
+
+/// A batch filtered to `httpConnectivity` runs the connectivity probe:
+/// it is a built-in diagnostic check, not an arbitrary JSON-RPC method,
+/// so the filter is accepted and the probe executes for the endpoint.
+#[tokio::test]
+async fn batch_http_connectivity_filter_runs_probe() {
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let get = server
+        .mock("GET", "/")
+        .with_status(200)
+        .expect(1)
+        .create_async()
+        .await;
+    let post = server.mock("POST", "/").expect(0).create_async().await;
+
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "miyo_diag_batch_httpconn_{}.txt",
+        std::process::id()
+    ));
+    std::fs::write(&path, format!("{url}\n")).unwrap();
+    let args = BatchArgs {
+        file: path.to_str().unwrap().to_string(),
+        output: OutputFormat::Human,
+        timeout_secs: 5,
+        runs: 1,
+        method: Some("httpConnectivity".to_string()),
+        concurrency: 8,
+        expected_network: None,
+    };
+    let report = miyo_rpc::run_batch(&args).await;
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(report.summary.exit_code, 0);
+    assert_eq!(report.summary.healthy, 1);
+    let entry = &report.endpoints[0];
+    assert!(entry.valid, "endpoint should be valid");
+    let checks = entry
+        .report
+        .as_ref()
+        .and_then(|r| r.get("checks"))
+        .and_then(|c| c.as_array())
+        .expect("checks array");
+    let connectivity = checks
+        .iter()
+        .find(|c| c.get("name").and_then(|v| v.as_str()) == Some("httpConnectivity"))
+        .expect("httpConnectivity check present");
+    assert_eq!(
+        connectivity.get("status").and_then(|v| v.as_str()),
+        Some("pass"),
+        "the connectivity probe should pass on a reachable endpoint"
+    );
+    get.assert_async().await;
+    post.assert_async().await;
 }

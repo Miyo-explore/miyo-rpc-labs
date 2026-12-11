@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Configuration for creating an [`RpcClient`].
@@ -101,6 +102,11 @@ pub struct RpcClient {
     http: Client,
     url: String,
     config: RpcClientConfig,
+    /// Next JSON-RPC request id. Starts at 1 so the first request keeps
+    /// the historical `"id": 1`; every later call from this client gets a
+    /// distinct, monotonically increasing id. Per-client state (no shared
+    /// global), allocated atomically so concurrent calls never collide.
+    next_request_id: AtomicU64,
 }
 
 /// Raw HTTP-level response captured before JSON parsing.
@@ -141,6 +147,7 @@ impl RpcClient {
             http: client,
             url: url.to_string(),
             config,
+            next_request_id: AtomicU64::new(1),
         })
     }
 
@@ -157,9 +164,13 @@ impl RpcClient {
         method: &str,
         params: Option<Value>,
     ) -> Result<(HttpResponseInfo, Value)> {
+        // Allocate a fresh id for this request: the response must echo
+        // this exact id (validated below), so a stale or mismatched
+        // response can never be accepted as this call's answer.
+        let request_id = self.next_request_id.fetch_add(1, Ordering::SeqCst);
         let request_body = serde_json::json!({
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": request_id,
             "method": method,
             "params": params,
         });
@@ -281,6 +292,37 @@ impl RpcClient {
                 });
             }
         };
+
+        // This client targets Stellar Soroban RPC, whose endpoints echo
+        // the numeric request id on every response, including errors.
+        // Numeric exact-match validation is therefore deliberately
+        // fail-closed here; it is not a claim that every JSON-RPC
+        // implementation uses numeric ids.
+        //
+        // The response must carry this request's id. A missing, non-numeric,
+        // or different id means the response does not belong to this call —
+        // stale, duplicated, or misattributed — and is rejected as malformed
+        // before anything else reads the envelope. The offending value is
+        // never echoed: it is provider-controlled text and has no place in
+        // an error message (only the fact of the mismatch is reported).
+        match parsed.get("id") {
+            Some(Value::Number(n)) if n.as_u64() == Some(request_id) => {}
+            Some(Value::Number(_)) => {
+                return Err(MiyoError::MalformedStructure(
+                    "JSON-RPC response 'id' does not match the request id".to_string(),
+                ));
+            }
+            Some(_) => {
+                return Err(MiyoError::MalformedStructure(
+                    "JSON-RPC response 'id' is not a number".to_string(),
+                ));
+            }
+            None => {
+                return Err(MiyoError::MalformedStructure(
+                    "missing 'id' field in response".to_string(),
+                ));
+            }
+        }
 
         Ok((info, parsed))
     }

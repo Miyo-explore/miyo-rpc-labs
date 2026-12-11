@@ -72,8 +72,8 @@ pub struct CheckArgs {
 
     /// Number of diagnostic runs to perform (default: 1, max: 10).
     /// Repeats all checks and aggregates results across runs to measure
-    /// reliability and latency distribution. Values above 10 are clamped
-    /// to 10 with a warning on stderr.
+    /// reliability and latency distribution. Must be greater than 0.
+    /// Values above 10 are clamped to 10 with a warning on stderr.
     #[arg(short = 'n', long = "runs", default_value_t = 1)]
     pub runs: u32,
 
@@ -144,7 +144,8 @@ pub struct BatchArgs {
     pub timeout_secs: u64,
 
     /// Number of diagnostic runs per endpoint (default: 1, max: 10).
-    /// Values above 10 are clamped to 10 with a warning on stderr.
+    /// Must be greater than 0. Values above 10 are clamped to 10 with
+    /// a warning on stderr.
     #[arg(short = 'n', long = "runs", default_value_t = 1)]
     pub runs: u32,
 

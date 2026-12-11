@@ -254,6 +254,20 @@ fn empty_report(runs: usize, exit_code: u8) -> BatchReport {
 /// Reuse happens entirely through `DiagnosticReport::run_all` + `format_json`
 /// — no check logic is duplicated here.
 pub async fn run_batch(args: &crate::BatchArgs) -> BatchReport {
+    // A non-built-in --method names an arbitrary probe, which only the
+    // single-endpoint path supports: as a filter it would silently skip
+    // every check and report the endpoint healthy without probing
+    // anything. Reject it with the no-valid-endpoints exit code before
+    // any network request is made (the CLI rejects it earlier with a
+    // usage error; this keeps library callers safe too).
+    // `httpConnectivity` is accepted: it is a built-in diagnostic
+    // check, not a JSON-RPC method, and filtering to it runs the
+    // connectivity probe for every endpoint.
+    if let Some(method) = &args.method {
+        if method != "httpConnectivity" && !crate::is_builtin_method(method) {
+            return empty_report(clamp_runs(args.runs), 2);
+        }
+    }
     let runs = clamp_runs(args.runs);
     let concurrency = args.concurrency.clamp(1, MAX_CONCURRENCY);
     let timeout = Duration::from_secs(args.timeout_secs);

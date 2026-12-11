@@ -20,7 +20,7 @@ pub use fee_stats::GetFeeStatsCheck;
 pub use ledger_entries::{GetLedgerEntriesCheck, GET_LEDGER_ENTRIES_PROBE_KEY};
 pub use ledgers::{GetLedgersCheck, GET_LEDGERS_PAGE_LIMIT};
 pub use retention::{RetentionWindowCheck, DEFAULT_MIN_RETENTION, LEDGERS_PER_DAY};
-pub use simple::SimpleMethodCheck;
+pub use simple::{ResultValidation, SimpleMethodCheck};
 pub use simulate::{
     SimulateTransactionCheck, SIMULATE_TRANSACTION_TESTNET_PROBE_ENVELOPE,
     SIMULATE_TRANSACTION_TESTNET_PROBE_TX_HASH,
@@ -59,27 +59,36 @@ fn all_checks_with_retention(threshold: u64) -> Vec<Box<dyn RpcCheck + Send + Sy
             method_name: "getHealth",
             description: "Node health status and ledger window bounds.",
             primary_field: Some("status"),
-            required_field: None,
+            // Only a result whose `status` is exactly "healthy" proves
+            // the node healthy: an unhealthy, missing, or mistyped
+            // status must fail, not pass on a 200 alone.
+            result_validation: ResultValidation::StringEquals {
+                field: "status",
+                expected: "healthy",
+            },
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getNetwork",
             description: "Network passphrase and protocol version.",
             primary_field: Some("passphrase"),
             // `passphrase` is required: without it the check cannot
-            // prove the endpoint's network identity (audit F4).
-            required_field: Some("passphrase"),
+            // prove the endpoint's network identity.
+            result_validation: ResultValidation::StringField("passphrase"),
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getLatestLedger",
             description: "Latest known ledger sequence, hash, and close time.",
             primary_field: Some("sequence"),
-            required_field: None,
+            // `sequence` must be numeric. Live endpoints return a
+            // number; a string that parses as an integer is also
+            // accepted, matching the ledger-health normalization.
+            result_validation: ResultValidation::NumericField("sequence"),
         }),
         Box::new(SimpleMethodCheck {
             method_name: "getVersionInfo",
             description: "RPC server version and Captive Core version.",
             primary_field: Some("version"),
-            required_field: None,
+            result_validation: ResultValidation::NonEmptyStringField("version"),
         }),
         Box::new(GetEventsCheck),
         Box::new(GetLedgerEntriesCheck),

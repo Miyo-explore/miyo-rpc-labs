@@ -17,6 +17,11 @@ use std::time::Duration;
 
 impl DiagnosticReport {
     /// Run all diagnostic checks against the endpoint and return a full report.
+    ///
+    /// A `runs` value of `0` is normalized to one real run: this API
+    /// returns a report and has no error channel for a zero run, so
+    /// returning an empty report that looks successful is not an option.
+    /// (The CLI differs: it rejects `--runs 0` as a usage error, exit 2.)
     pub async fn run_all(
         url: &str,
         timeout: Duration,
@@ -30,7 +35,9 @@ impl DiagnosticReport {
     ///
     /// Same as [`run_all`](Self::run_all) but honors the config's
     /// `user_agent` and `max_response_bytes` overrides (used by the
-    /// `--user-agent` / `--max-response-bytes` CLI flags).
+    /// `--user-agent` / `--max-response-bytes` CLI flags). As with
+    /// [`run_all`](Self::run_all), a `runs` value of `0` is normalized
+    /// to one real run; the CLI rejects `--runs 0` with exit 2 instead.
     pub async fn run_all_with_config(
         url: &str,
         config: RpcClientConfig,
@@ -48,7 +55,9 @@ impl DiagnosticReport {
     /// when `ttl` is `Some` the `contractTtl` check runs against that
     /// contract (see [`all_checks_with_options`]), and when
     /// `retention_threshold` is `Some` it overrides
-    /// `DEFAULT_MIN_RETENTION` for the `retentionWindow` check.
+    /// `DEFAULT_MIN_RETENTION` for the `retentionWindow` check. As with
+    /// [`run_all`](Self::run_all), a `runs` value of `0` is normalized
+    /// to one real run; the CLI rejects `--runs 0` with exit 2 instead.
     pub async fn run_all_with_config_and_contract(
         url: &str,
         config: RpcClientConfig,
@@ -57,6 +66,11 @@ impl DiagnosticReport {
         ttl: Option<TtlCheckConfig>,
         retention_threshold: Option<u64>,
     ) -> Self {
+        // Guard against a false "success" on an empty report: a run must
+        // execute at least once. The CLI rejects zero runs as a usage
+        // error; this keeps the library API safe for any caller that
+        // passes 0 (same guard as `run_arbitrary_probe_with_config`).
+        let runs = runs.max(1);
         let endpoint = sanitize_url(url);
         let timeout = config.timeout;
         let user_agent = config.user_agent.clone();
@@ -170,6 +184,11 @@ impl DiagnosticReport {
     /// Used when `--method` names a method that is not one of the built-in
     /// checks. The method is called with the caller-supplied `params`. There is
     /// no `getLatestLedger` check here, so ledger-health analysis is a no-op.
+    ///
+    /// A `runs` value of `0` is normalized to one real run: this API
+    /// returns a report and has no error channel for a zero run, so
+    /// returning an empty report that looks successful is not an option.
+    /// (The CLI differs: it rejects `--runs 0` as a usage error, exit 2.)
     pub async fn run_arbitrary_probe(
         url: &str,
         timeout: Duration,
@@ -191,7 +210,10 @@ impl DiagnosticReport {
     /// [`RpcClientConfig`].
     ///
     /// Same as [`run_arbitrary_probe`](Self::run_arbitrary_probe) but honors
-    /// the config's `user_agent` and `max_response_bytes` overrides.
+    /// the config's `user_agent` and `max_response_bytes` overrides. As with
+    /// [`run_arbitrary_probe`](Self::run_arbitrary_probe), a `runs` value
+    /// of `0` is normalized to one real run; the CLI rejects `--runs 0`
+    /// with exit 2 instead.
     pub async fn run_arbitrary_probe_with_config(
         url: &str,
         config: RpcClientConfig,
@@ -200,7 +222,7 @@ impl DiagnosticReport {
         runs: usize,
     ) -> Self {
         // Guard against a false "success" on an empty report: a probe must run
-        // at least once. The CLI already clamps to [1, 10]; this keeps the
+        // at least once. The CLI rejects zero runs as a usage error; this keeps the
         // library API safe for any caller.
         let runs = runs.max(1);
         let endpoint = sanitize_url(url);
