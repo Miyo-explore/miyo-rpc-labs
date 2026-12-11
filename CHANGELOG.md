@@ -56,6 +56,16 @@ This project ships **two decoupled version numbers**:
 - The HTTP clients ignore proxy environment variables and connect directly
   to the validated endpoint: a proxy would resolve the endpoint itself and
   bypass the pinning above.
+- Malware scan CI now runs the scanner and allowlist from the trusted
+  base commit against the pull request tree (separate checkouts), so a
+  pull request cannot weaken the rules or grant itself exceptions; the
+  copies of the scanner and allowlist inside the inspected tree are
+  scanned as ordinary files. The scanner is fail-closed: enumeration
+  errors, empty scans, unreadable files, and binary files it cannot
+  inspect exit 2 instead of reporting clean, and allowlist matching is
+  exact field equality. Scanner tests with generated benign fixtures run
+  in CI, `CODEOWNERS` covers the scanner, allowlist, workflows, and
+  `.gitignore`, and `actions/checkout` is pinned by commit SHA.
 
 ### Changed
 - A default `check` run now resolves the latest ledger, the network
